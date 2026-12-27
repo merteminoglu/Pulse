@@ -1,193 +1,186 @@
-import AppKit
 import Darwin
 import Foundation
 
+/// CPU, memory, disk and energy per app, from `proc_pid_rusage`.
+/// Only this user's processes can be read; the rest is the caller's to
+/// account for as the difference to the system totals.
 final class ProcessSampler: Sampler {
-    var topN: Int
-
-    private struct ProcessBaseline {
-        let totalTimeNs: UInt64
+    private struct Reading {
+        let startTime: UInt64
+        let cpuNs: UInt64
+        let diskBytes: UInt64
+        let energyNj: UInt64
+        let footprint: UInt64
     }
 
-    private var baselines: [pid_t: ProcessBaseline] = [:]
+    /// What is known about a process: its app, resolved once and checked
+    /// against the start time so a reused pid is never filed under the old
+    /// name, and its last counters.
+    private struct Tracked {
+        let appIndex: Int
+        /// Runs the app bundle's own executable rather than a helper's.
+        let isMain: Bool
+        var last: Reading
+        var generation: UInt32
+    }
+
+    /// An app seen since launch. Indexed rather than looked up by path, so a
+    /// tick doesn't hash a string per process.
+    private struct App {
+        let id: String
+        let name: String
+        let bundlePath: String?
+    }
+
+    private var tracked: [pid_t: Tracked] = [:]
+    private var generation: UInt32 = 0
+    private var apps: [App] = []
+    private var appIndexByID: [String: Int] = [:]
     private var previousTime: ContinuousClock.Instant?
-    /// A longer gap since the last reading means sleep/wake: start over.
-    var maxGap: Duration = .seconds(5)
+    private var previousAbsoluteTime: UInt64 = 0
     /// Processes we may not read (other users' and root's): over a third of
     /// all pids. Skipped until they exit, rather than failing every tick.
     private var deniedPIDs: Set<pid_t> = []
+    /// A longer gap since the last reading means sleep/wake: start over.
+    var maxGap: Duration = .seconds(5)
 
-    /// Names resolved once per process, keyed by pid and checked against the
-    /// process start time so a reused pid is never shown under an old name.
-    private struct Identity {
-        let startTime: UInt64
-        let name: String
-        let bundleID: String?
+    /// The app whose processes are listed one by one in `detail`.
+    var detailAppID: String? {
+        didSet { if detailAppID != oldValue { detail = [] } }
     }
-    private var identities: [pid_t: Identity] = [:]
+    private(set) var detail: [ProcessUsage] = []
 
-    private static var machTimebase: mach_timebase_info_data_t = {
+    private static let timebase: (numer: UInt64, denom: UInt64) = {
         var info = mach_timebase_info_data_t()
         mach_timebase_info(&info)
-        return info
+        return (UInt64(max(1, info.numer)), UInt64(max(1, info.denom)))
     }()
 
-    init(topN: Int = Tokens.Panel.topN) {
-        self.topN = topN
-    }
-
     func reset() {
-        baselines.removeAll()
         previousTime = nil
         deniedPIDs.removeAll()
+        detail = []
     }
 
-    func sample(now: ContinuousClock.Instant) -> [ProcessUsage]? {
+    /// Nil on the first reading: CPU, disk and energy are differences.
+    func sample(now: ContinuousClock.Instant) -> [AppUsage]? {
         let pids = Self.allPIDs()
         guard !pids.isEmpty else { return nil }
-        // Forget pids that exited, so a reused one is tried again.
-        if !deniedPIDs.isEmpty {
+        // Forget pids that exited, so a reused one is tried again. Now and
+        // then is enough: pids only come round again after tens of thousands.
+        if !deniedPIDs.isEmpty, generation % 10 == 0 {
             deniedPIDs.formIntersection(pids)
         }
 
-        let elapsedSeconds: Double?
-        if let prev = previousTime {
-            let diff = now - prev
-            let secs = Double(diff.components.seconds) + Double(diff.components.attoseconds) / 1e18
-            if secs > 0 && diff <= maxGap {
-                elapsedSeconds = secs
-            } else {
-                baselines.removeAll()
-                elapsedSeconds = nil
-            }
-        } else {
-            elapsedSeconds = nil
+        var elapsed: Double?
+        if let previousTime {
+            let gap = now - previousTime
+            let seconds = Double(gap.components.seconds) + Double(gap.components.attoseconds) / 1e18
+            if seconds > 0, gap <= maxGap { elapsed = seconds }
         }
+        let sinceAbsoluteTime = previousAbsoluteTime
         previousTime = now
+        previousAbsoluteTime = mach_absolute_time()
 
-        // Built only when a process we haven't named yet shows up: asking
-        // LaunchServices about every running app is the most expensive part.
-        var appByPID: [pid_t: NSRunningApplication]?
-
-        var nextBaselines: [pid_t: ProcessBaseline] = [:]
-        nextBaselines.reserveCapacity(pids.count)
-        var nextIdentities: [pid_t: Identity] = [:]
-        nextIdentities.reserveCapacity(pids.count)
-
-        var entries: [ProcessUsage] = []
-        entries.reserveCapacity(pids.count)
-
-        let numer = UInt64(max(1, Self.machTimebase.numer))
-        let denom = UInt64(max(1, Self.machTimebase.denom))
+        generation &+= 1
+        var seen = 0
+        var usage: [AppUsage?] = Array(repeating: nil, count: apps.count)
+        var children: [ProcessUsage] = []
+        let detailIndex = detailAppID.flatMap { appIndexByID[$0] }
 
         for pid in pids where pid > 0 && !deniedPIDs.contains(pid) {
-            var rusage = rusage_info_v4()
-            let rc = withUnsafeMutablePointer(to: &rusage) { ptr -> Int32 in
-                ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { rusagePtr in
-                    proc_pid_rusage(pid, RUSAGE_INFO_V4, rusagePtr)
-                }
-            }
-            guard rc == 0 else {
+            guard let r = Self.read(pid) else {
                 if errno == EPERM { deniedPIDs.insert(pid) }
                 continue
             }
 
-            let totalMachTicks = rusage.ri_user_time &+ rusage.ri_system_time
-            let totalNs = (totalMachTicks / denom) &* numer &+ ((totalMachTicks % denom) &* numer) / denom
-            nextBaselines[pid] = ProcessBaseline(totalTimeNs: totalNs)
-
-            let identity: Identity
-            if let known = identities[pid], known.startTime == rusage.ri_proc_start_abstime {
-                identity = known
+            // A process that started since the last reading did all its work
+            // within it: short compiler runs would vanish otherwise.
+            var base: Reading?
+            let process: Tracked
+            if var known = tracked[pid], known.last.startTime == r.startTime {
+                base = known.last
+                known.last = r
+                known.generation = generation
+                tracked[pid] = known
+                process = known
             } else {
-                if appByPID == nil {
-                    appByPID = Self.runningAppsByPID()
+                guard let path = Self.executablePath(pid) else { continue }
+                let index = appIndex(forExecutable: path)
+                let isMain = apps[index].bundlePath.map { path.hasPrefix($0 + "/Contents/MacOS/") } ?? false
+                process = Tracked(appIndex: index, isMain: isMain, last: r, generation: generation)
+                tracked[pid] = process
+                if apps.count > usage.count { usage.append(nil) }
+                if r.startTime >= sinceAbsoluteTime {
+                    base = Reading(startTime: r.startTime, cpuNs: 0, diskBytes: 0, energyNj: 0, footprint: 0)
                 }
-                let app = appByPID?[pid]
-                let name = app?.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-                    ?? Self.processName(for: pid)
-                guard let name else { continue }
-                identity = Identity(startTime: rusage.ri_proc_start_abstime, name: name, bundleID: app?.bundleIdentifier)
             }
-            nextIdentities[pid] = identity
+            seen += 1
 
-            let memBytes = rusage.ri_phys_footprint
-            var cpuPercent: Double = 0
+            var cpu = 0.0, disk = 0.0, watts = 0.0
+            if let elapsed, let base {
+                cpu = Self.rate(r.cpuNs, base.cpuNs, elapsed) / 1e9 * 100
+                disk = Self.rate(r.diskBytes, base.diskBytes, elapsed)
+                watts = Self.rate(r.energyNj, base.energyNj, elapsed) / 1e9
+            }
 
-            if let secs = elapsedSeconds,
-               let prev = baselines[pid],
-               totalNs >= prev.totalTimeNs {
-                let deltaNs = totalNs - prev.totalTimeNs
-                let deltaSecs = Double(deltaNs) / 1_000_000_000.0
-                cpuPercent = (deltaSecs / secs) * 100.0
-            } else if elapsedSeconds == nil {
-                // First sample: no CPU delta yet
-                cpuPercent = 0
+            if usage[process.appIndex] == nil {
+                let app = apps[process.appIndex]
+                usage[process.appIndex] = AppUsage(
+                    id: app.id, name: app.name, bundlePath: app.bundlePath, mainPID: pid,
+                    cpuPercent: cpu, memoryBytes: r.footprint, diskPerSec: disk, watts: watts)
             } else {
-                // New PID without previous baseline: skip until 2nd sample for CPU,
-                // or include with 0 CPU if memory is present
-                continue
+                // In place: copying the entry out would retain its strings.
+                usage[process.appIndex]!.cpuPercent += cpu
+                usage[process.appIndex]!.memoryBytes += r.footprint
+                usage[process.appIndex]!.diskPerSec += disk
+                usage[process.appIndex]!.watts += watts
+                usage[process.appIndex]!.processCount += 1
+                if process.isMain { usage[process.appIndex]!.mainPID = pid }
             }
 
-            entries.append(
-                ProcessUsage(
-                    id: pid,
-                    name: identity.name,
-                    bundleID: identity.bundleID,
-                    cpuPercent: cpuPercent,
-                    memoryBytes: memBytes
-                )
-            )
-        }
-
-        baselines = nextBaselines
-        identities = nextIdentities
-
-        guard elapsedSeconds != nil else {
-            return nil
-        }
-
-        return entries
-    }
-
-    private static func runningAppsByPID() -> [pid_t: NSRunningApplication] {
-        let runningApps = NSWorkspace.shared.runningApplications
-        var map: [pid_t: NSRunningApplication] = [:]
-        map.reserveCapacity(runningApps.count)
-        for app in runningApps {
-            map[app.processIdentifier] = app
-        }
-        return map
-    }
-
-    static func topByCPU(_ list: [ProcessUsage], limit: Int = Tokens.Panel.topN) -> [ProcessUsage] {
-        top(list, limit: limit) {
-            if $0.cpuPercent != $1.cpuPercent {
-                return $0.cpuPercent > $1.cpuPercent
+            if process.appIndex == detailIndex {
+                let name = Self.executablePath(pid).map(AppGrouping.displayName) ?? apps[process.appIndex].name
+                children.append(ProcessUsage(id: pid, name: name, cpuPercent: cpu, memoryBytes: r.footprint))
             }
-            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
+
+        // Processes that exited; only looked for when the numbers don't match.
+        if tracked.count != seen {
+            tracked = tracked.filter { $0.value.generation == generation }
+        }
+        guard elapsed != nil else { return nil }
+        detail = children.sorted {
+            $0.cpuPercent != $1.cpuPercent ? $0.cpuPercent > $1.cpuPercent : $0.memoryBytes > $1.memoryBytes
+        }
+        return usage.compactMap { $0 }
     }
 
-    static func topByMemory(_ list: [ProcessUsage], limit: Int = Tokens.Panel.topN) -> [ProcessUsage] {
-        top(list, limit: limit) {
-            if $0.memoryBytes != $1.memoryBytes {
-                return $0.memoryBytes > $1.memoryBytes
-            }
-            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+    private func appIndex(forExecutable path: String) -> Int {
+        let bundle = AppGrouping.bundlePath(forExecutable: path)
+        let id = bundle ?? path
+        if let index = appIndexByID[id] { return index }
+        var name = AppGrouping.displayName(forExecutable: path)
+        if let bundle {
+            name = FileManager.default.displayName(atPath: bundle)
+            if name.hasSuffix(".app") { name.removeLast(4) }
         }
+        apps.append(App(id: id, name: name, bundlePath: bundle))
+        appIndexByID[id] = apps.count - 1
+        return apps.count - 1
     }
 
-    /// The first `limit` entries of a stable sort by `ranksBefore`, in one
-    /// pass: most entries lose to the current last place on the value alone,
-    /// so names are compared only on ties with the buffer.
-    private static func top(
-        _ list: [ProcessUsage],
-        limit: Int,
-        by ranksBefore: (ProcessUsage, ProcessUsage) -> Bool
-    ) -> [ProcessUsage] {
+    // MARK: - Ranking
+
+    /// The largest `limit` entries by `value`, ties in name order, in one
+    /// pass: most entries lose to the current last place on the value alone.
+    static func top(_ list: [AppUsage], limit: Int, by value: (AppUsage) -> Double) -> [AppUsage] {
         guard limit > 0 else { return [] }
-        var top: [ProcessUsage] = []
+        func ranksBefore(_ a: AppUsage, _ b: AppUsage) -> Bool {
+            let x = value(a), y = value(b)
+            return x != y ? x > y : a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+        var top: [AppUsage] = []
         top.reserveCapacity(min(limit, list.count) + 1)
         for entry in list {
             if top.count == limit, !ranksBefore(entry, top[limit - 1]) { continue }
@@ -199,46 +192,46 @@ final class ProcessSampler: Sampler {
         return top
     }
 
-    private static func allPIDs() -> [pid_t] {
+    // MARK: - System calls
+
+    private static func rate(_ current: UInt64, _ base: UInt64, _ seconds: Double) -> Double {
+        current > base ? Double(current - base) / seconds : 0
+    }
+
+    private static func read(_ pid: pid_t) -> Reading? {
+        var usage = rusage_info_v6()
+        let rc = withUnsafeMutablePointer(to: &usage) { pointer in
+            pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(pid, RUSAGE_INFO_V6, $0)
+            }
+        }
+        guard rc == 0 else { return nil }
+        let ticks = usage.ri_user_time &+ usage.ri_system_time
+        let ns = (ticks / timebase.denom) &* timebase.numer &+ ((ticks % timebase.denom) &* timebase.numer) / timebase.denom
+        return Reading(
+            startTime: usage.ri_proc_start_abstime,
+            cpuNs: ns,
+            diskBytes: usage.ri_diskio_bytesread &+ usage.ri_diskio_byteswritten,
+            energyNj: usage.ri_energy_nj,
+            footprint: usage.ri_phys_footprint)
+    }
+
+    static func allPIDs() -> [pid_t] {
         let byteCount = proc_listpids(UInt32(PROC_ALL_PIDS), 0, nil, 0)
         guard byteCount > 0 else { return [] }
-        let count = Int(byteCount) / MemoryLayout<pid_t>.stride + 32
-        var pids = [pid_t](repeating: 0, count: count)
-        let actualBytes = pids.withUnsafeMutableBufferPointer { buf -> Int32 in
-            guard let base = buf.baseAddress else { return 0 }
-            return proc_listpids(
-                UInt32(PROC_ALL_PIDS),
-                0,
-                base,
-                Int32(buf.count * MemoryLayout<pid_t>.stride)
-            )
+        var pids = [pid_t](repeating: 0, count: Int(byteCount) / MemoryLayout<pid_t>.stride + 32)
+        let actual = pids.withUnsafeMutableBytes {
+            proc_listpids(UInt32(PROC_ALL_PIDS), 0, $0.baseAddress, Int32($0.count))
         }
-        guard actualBytes > 0 else { return [] }
-        let actualCount = Int(actualBytes) / MemoryLayout<pid_t>.stride
-        return Array(pids.prefix(actualCount))
+        guard actual > 0 else { return [] }
+        pids.removeLast(pids.count - Int(actual) / MemoryLayout<pid_t>.stride)
+        return pids
     }
 
-    private static func processName(for pid: pid_t) -> String? {
-        var pathBuffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
-        let pathLen = proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count))
-        if pathLen > 0 {
-            let path = String(cString: pathBuffer)
-            let last = (path as NSString).lastPathComponent
-            if !last.isEmpty { return last }
+    static func executablePath(_ pid: pid_t) -> String? {
+        withUnsafeTemporaryAllocation(of: CChar.self, capacity: Int(MAXPATHLEN) * 4) { buffer in
+            guard let base = buffer.baseAddress, proc_pidpath(pid, base, UInt32(buffer.count)) > 0 else { return nil }
+            return String(cString: base)
         }
-
-        var nameBuffer = [CChar](repeating: 0, count: 256)
-        let nameLen = proc_name(pid, &nameBuffer, UInt32(nameBuffer.count))
-        if nameLen > 0 {
-            let name = String(cString: nameBuffer)
-            if !name.isEmpty { return name }
-        }
-        return nil
-    }
-}
-
-private extension String {
-    var nonEmpty: String? {
-        isEmpty ? nil : self
     }
 }

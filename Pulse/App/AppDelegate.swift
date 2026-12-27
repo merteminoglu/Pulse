@@ -15,11 +15,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.store = metricsStore
         self.panelController = panels
 
-        // NSStatusBar inserts items right-to-left, so creating Network -> Memory -> GPU -> CPU
-        // gives CPU | GPU | MEM | NET on first launch. After that macOS restores any ⌘-drag order.
+        // NSStatusBar inserts items right-to-left, so they are created in
+        // reverse. After the first launch macOS restores any ⌘-drag order.
         let options = OptionsMenu.shared
-        let orderedMetrics: [Metric] = [.network, .memory, .gpu, .cpu]
-        for metric in orderedMetrics where metric != .gpu || metricsStore.gpuAvailable {
+        for metric in Metric.allCases.reversed() where isAvailable(metric, metricsStore) {
             statusItems.append(StatusItemController(metric: metric, store: metricsStore, panels: panels, options: options))
         }
         // Menu lists them in reading order.
@@ -35,14 +34,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             statusItems.last?.isVisible = true
         }
         updateVisibleMetrics()
+        metricsStore.onUpdate = { [weak self] in self?.statusItems.forEach { $0.update() } }
+        metricsStore.prefs.onStyleChange = { [weak self] in self?.statusItems.forEach { $0.update() } }
+        panels.onStep = { [weak self] in self?.stepPanel($0) }
+        SettingsWindowController.shared.store = metricsStore
+        metricsStore.onAlert = { AlertNotifier.shared.post($0) }
 
         metricsStore.start()
     }
 
+    private func isAvailable(_ metric: Metric, _ store: MetricsStore) -> Bool {
+        switch metric {
+        case .gpu: return store.gpuAvailable
+        case .battery: return store.batteryAvailable
+        default: return true
+        }
+    }
+
+    /// Opens the panel of the next item along the menu bar.
+    private func stepPanel(_ direction: Int) {
+        let shown = statusItems.filter(\.isVisible).sorted { $0.position < $1.position }
+        guard shown.count > 1, let index = shown.firstIndex(where: { $0.metric == store?.openPanel }) else { return }
+        shown[(index + direction + shown.count) % shown.count].togglePanel()
+    }
+
+    @objc private func openSettings() { SettingsWindowController.shared.show() }
+
     /// Never shown (Pulse has no menu bar of its own), but its key
-    /// equivalents still work while the panel is key: keep ⌘Q.
+    /// equivalents still work while a panel or the settings window is key.
     private func installMainMenu() {
         let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
+        appMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         appMenu.addItem(withTitle: "Quit Pulse", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let appItem = NSMenuItem()
         appItem.submenu = appMenu

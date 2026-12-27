@@ -1,5 +1,4 @@
 import AppKit
-import Observation
 
 /// One menu bar item per metric, so each can be ⌘-dragged among other apps'
 /// items. The autosave name makes macOS remember position and visibility.
@@ -16,6 +15,7 @@ final class StatusItemController: NSObject {
     private let options: OptionsMenu
     private var statusItem: NSStatusItem?
     private var lastContent: StatusItemContent?
+    private var returnObservers: [NSObjectProtocol] = []
 
     init(metric: Metric, store: MetricsStore, panels: PanelController, options: OptionsMenu) {
         self.metric = metric
@@ -26,6 +26,13 @@ final class StatusItemController: NSObject {
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.autosaveName = "Pulse.\(metric.rawValue)"
+        // Items added after 1.0 wait to be asked for, once; macOS remembers
+        // the choice from then on.
+        let introduced = "introduced.\(metric.rawValue)"
+        if !metric.isShownByDefault, !UserDefaults.standard.bool(forKey: introduced) {
+            UserDefaults.standard.set(true, forKey: introduced)
+            item.isVisible = false
+        }
         self.statusItem = item
 
         if let button = item.button {
@@ -34,37 +41,58 @@ final class StatusItemController: NSObject {
             button.sendAction(on: [.leftMouseDown, .rightMouseUp])
             button.imagePosition = .imageOnly
             button.imageScaling = .scaleNone
+            button.setAccessibilityLabel("Pulse \(metric.title)")
         }
         update()
     }
 
     var isVisible: Bool {
         get { statusItem?.isVisible ?? false }
-        set { statusItem?.isVisible = newValue }
+        set {
+            statusItem?.isVisible = newValue
+            update()
+        }
     }
 
-    /// Redraws from the store, then re-arms on the next change it read.
-    private func update() {
-        let (content, isOpen) = withObservationTracking {
-            (StatusItemContent(metric: metric, store: store), store.openPanel == metric)
-        } onChange: { [weak self] in
-            Task { @MainActor [weak self] in self?.update() }
+    /// Shows the store's latest readings. Called for all items in one go after
+    /// each tick, so they end up in one screen update.
+    func update() {
+        guard let item = statusItem, item.isVisible, let button = item.button else { return }
+        let isOpen = store.openPanel == metric
+        if button.isHighlighted != isOpen { button.highlight(isOpen) }
+
+        // In the menu bar's overflow an item has no screen. Nobody can see it,
+        // so it is only drawn again when it comes back.
+        if let window = button.window, window.screen == nil, lastContent != nil {
+            observeReturn(of: window)
+            return
         }
 
-        guard let item = statusItem, let button = item.button else { return }
-        if content != lastContent {
-            lastContent = content
-            let image = StatusItemImage.make(content)
-            button.image = image
-            // A new length relays out the whole menu bar; most ticks keep the width.
-            let length = image.size.width + Tokens.MenuBar.itemPadX * 2
-            if item.length != length {
-                item.length = length
-            }
+        let content = StatusItemContent(metric: metric, store: store)
+        guard content != lastContent else { return }
+        lastContent = content
+        let image = StatusItemImage.make(content)
+        button.image = image
+        // A new length relays out the whole menu bar; most ticks keep the width.
+        let length = image.size.width + Tokens.MenuBar.itemPadX * 2
+        if item.length != length { item.length = length }
+    }
+
+    /// The moment the item is back on a screen, not at the next tick.
+    private func observeReturn(of window: NSWindow) {
+        guard returnObservers.isEmpty else { return }
+        for name in [NSWindow.didChangeScreenNotification, NSWindow.didMoveNotification] {
+            returnObservers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.didMove() }
+            })
         }
-        if button.isHighlighted != isOpen {
-            button.highlight(isOpen)
-        }
+    }
+
+    private func didMove() {
+        guard statusItem?.button?.window?.screen != nil else { return }
+        returnObservers.forEach(NotificationCenter.default.removeObserver)
+        returnObservers = []
+        update()
     }
 
     @objc
@@ -75,7 +103,7 @@ final class StatusItemController: NSObject {
             panels.close()
             options.popUp(below: sender)
         } else {
-            panels.toggle(metric, anchor: sender)
+            togglePanel()
         }
         // The click itself toggles the button's highlight; restore ours.
         DispatchQueue.main.async { [weak self] in
@@ -84,7 +112,17 @@ final class StatusItemController: NSObject {
         }
     }
 
+    func togglePanel() {
+        guard let button = statusItem?.button else { return }
+        panels.toggle(metric, anchor: button)
+    }
+
+    /// Where the item sits in the menu bar, for walking through them in order.
+    var position: CGFloat { statusItem?.button?.window?.frame.minX ?? 0 }
+
     func remove() {
+        returnObservers.forEach(NotificationCenter.default.removeObserver)
+        returnObservers = []
         if let item = statusItem {
             NSStatusBar.system.removeStatusItem(item)
             statusItem = nil

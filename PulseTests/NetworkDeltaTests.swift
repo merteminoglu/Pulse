@@ -79,11 +79,36 @@ final class NetworkDeltaTests: XCTestCase {
         XCTAssertEqual(valid?.txPerSec ?? 0, 1_000, accuracy: 0.001)
     }
 
-    func testReadInterfaceCountersIsStableAcrossCalls() {
-        let first = NetworkSampler.readInterfaceCounters().map(\.name)
-        let second = NetworkSampler.readInterfaceCounters().map(\.name)
-        XCTAssertTrue(first.contains("lo0"))
-        XCTAssertEqual(first, second)
+    /// The counters come from another call than the list of interfaces, so
+    /// check them against it. The list only has the lower 32 bits.
+    func testCountersAgreeWithTheInterfaceList() {
+        func counted(_ list: [RawInterfaceCounters]) -> [String: RawInterfaceCounters] {
+            Dictionary(uniqueKeysWithValues: list
+                .filter { NetworkSampler.shouldIncludeInterface(name: $0.name, flags: $0.flags) }.map { ($0.name, $0) })
+        }
+        let list = counted(NetworkSampler.readInterfaceList())
+        let read = counted(NetworkSampler.readInterfaceCounters())
+        XCTAssertFalse(read.isEmpty)
+        XCTAssertEqual(Set(read.keys), Set(list.keys))
+        for (name, counters) in read {
+            guard let listed = list[name] else { continue }
+            let grown = UInt32(truncatingIfNeeded: counters.rxBytes) &- UInt32(truncatingIfNeeded: listed.rxBytes)
+            XCTAssertLessThan(grown, 200_000_000, "\(name) read \(counters.rxBytes), listed \(listed.rxBytes)")
+        }
+    }
+
+    /// Whatever the refresh schedule does, readings must never jump.
+    func testCountersNeverStepBackOrLeap() {
+        var last: [String: UInt64] = [:]
+        for _ in 0..<200 {
+            for counters in NetworkSampler.readInterfaceCounters() {
+                if let before = last[counters.name] {
+                    XCTAssertGreaterThanOrEqual(counters.rxBytes, before, counters.name)
+                    XCTAssertLessThan(counters.rxBytes - before, 1_000_000_000, counters.name)
+                }
+                last[counters.name] = counters.rxBytes
+            }
+        }
     }
 
     func testRateOverTenSecondInterval() {

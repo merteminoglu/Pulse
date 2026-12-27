@@ -13,16 +13,20 @@ final class CPUSampler: Sampler {
 
     private let layout: CoreLayout
     private let provider: TickProvider
+    private let coreOrder: [Int]
     private var previousTicks: [CPUTicks]?
     private var previousTime: ContinuousClock.Instant?
     private var previousSample: CPUSample?
+    private var previousCores: [Double] = []     // in kernel order
     /// A longer gap since the last reading means sleep/wake: start over.
     var maxGap: Duration = .seconds(5)
 
     init(
         layout: CoreLayout = SystemInfo.coreLayout,
+        coreOrder: [Int] = SystemInfo.coreOrder,
         provider: @escaping TickProvider = CPUSampler.readSystemTicks
     ) {
+        self.coreOrder = coreOrder
         self.layout = layout
         self.provider = provider
     }
@@ -31,6 +35,13 @@ final class CPUSampler: Sampler {
         previousTicks = nil
         previousTime = nil
         previousSample = nil
+        previousCores = []
+    }
+
+    /// Performance cores first, as `CoreLayout` promises.
+    private func ordered(_ cores: [Double]) -> [Double] {
+        guard cores.count == coreOrder.count else { return cores }
+        return coreOrder.map { cores[$0] }
     }
 
     func sample(now: ContinuousClock.Instant) -> CPUSample? {
@@ -75,12 +86,14 @@ final class CPUSampler: Sampler {
             if coreTotal > 0 {
                 let busy = Double(uDelta &+ sDelta) / Double(coreTotal) * 100.0
                 perCore.append(busy)
-            } else if let prevCore = previousSample?.perCore, i < prevCore.count {
-                perCore.append(prevCore[i])
+            } else if i < previousCores.count {
+                perCore.append(previousCores[i])
             } else {
                 perCore.append(0)
             }
         }
+
+        previousCores = perCore
 
         let allTotal = totalUserDelta &+ totalSysDelta &+ totalIdleDelta
         guard allTotal > 0 else {
@@ -93,7 +106,7 @@ final class CPUSampler: Sampler {
         let sample = CPUSample(
             user: userPct,
             system: sysPct,
-            perCore: perCore,
+            perCore: ordered(perCore),
             load: current.load
         )
         previousSample = sample

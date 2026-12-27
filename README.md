@@ -4,27 +4,33 @@
 
 <h1 align="center">Pulse</h1>
 
-<p align="center">A small, quiet system monitor for the macOS menu bar.<br>CPU, GPU, memory and network at a glance, with a detail panel one click away.</p>
+<p align="center">A small, quiet system monitor for the macOS menu bar.<br>CPU, GPU, memory, disk, network and battery at a glance, with a detail panel one click away.</p>
 
 <p align="center">
-  <img src="docs/menubar.png" width="410" alt="Pulse in the menu bar">
+  <img src="docs/menubar.png" width="350" alt="Pulse in the menu bar">
 </p>
 
 <p align="center">
   <img src="docs/panel-cpu.png" width="24%" alt="CPU panel">
   <img src="docs/panel-memory.png" width="24%" alt="Memory panel">
+  <img src="docs/panel-disk.png" width="24%" alt="Disk panel">
   <img src="docs/panel-network.png" width="24%" alt="Network panel">
-  <img src="docs/panel-gpu.png" width="24%" alt="GPU panel">
 </p>
 
 ## Features
 
-- **Menu bar readouts** for CPU, GPU, memory and network that blend in with the system icons, including dimming on inactive displays.
-- **Detail panels:** history graphs, per-core load, memory breakdown and pressure, and top processes.
+- **Menu bar readouts** as a number, a graph or a bar. They blend in with the system icons, including dimming on inactive displays.
+- **Detail panels** with 1 minute, 1 hour and 24 hours of history. Point at a chart to read any moment.
+- **Timeline** puts every metric on one time axis, with the apps that were running at the moment you point at. Turn it on in Settings.
+- **App details:** what an app uses, who signed it, where it runs from and what started it. Code without a developer signature is marked.
+- **Alerts** for CPU, memory pressure, disk space and busy apps. All off until you turn them on.
 - **Your layout:** ⌘-drag items to reorder them among other menu bar apps, or hide the ones you don't need.
-- **Light on resources:** about 1% CPU and under 20 MB of memory, with a 1, 2 or 3 second update interval. Process lists and Wi-Fi details are only read while their panel is open.
-- **Open at Login** and **Quit** from the Options menu.
-- **Private:** everything is read locally from macOS. Pulse makes no network requests.
+- **Light on resources:** under 1% CPU and about 15 MB of memory while its panels are closed. Items hidden in the menu bar's overflow aren't drawn at all.
+- **Private:** everything is read locally from macOS. History is kept in memory only, and Pulse makes no network requests.
+
+<p align="center">
+  <img src="docs/timeline.png" width="62%" alt="Timeline, looking back at a download">
+</p>
 
 ## Download
 
@@ -58,9 +64,14 @@ For **Open at Login**, move `Pulse.app` to `/Applications` first.
 | Action | Result |
 |---|---|
 | Click an item | Open or close its panel |
-| Right-click an item, or **Options…** in a panel | Show/hide items, update interval, Open at Login, Quit |
+| ← → in a panel | Go to the next item's panel; in Timeline, move through time |
+| Point at a chart | Read that moment. In Timeline, click to pin it |
+| Click an app | Show its details |
+| Right-click an item | Show or hide items, update interval, Settings, Quit |
 | ⌘-drag an item | Move it anywhere in the menu bar |
 | Esc or click outside | Close the panel |
+
+Pulse can only read your own processes. What macOS and other users' processes use is shown as one row, "macOS and others". Temperatures, fan speeds and per-app network use are left out because they need private APIs.
 
 ## License
 

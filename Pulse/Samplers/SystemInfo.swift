@@ -24,6 +24,40 @@ enum SystemInfo {
         return CoreLayout(performance: total, efficiency: 0)
     }()
 
+    /// Kernel CPU numbers with performance cores first. The kernel numbers
+    /// efficiency cores first on some chips, so ask the device tree.
+    static let coreOrder: [Int] = {
+        let layout = coreLayout
+        let natural = Array(0..<layout.total)
+        guard layout.efficiency > 0 else { return natural }
+
+        let cpus = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/cpus")
+        guard cpus != 0 else { return natural }
+        defer { IOObjectRelease(cpus) }
+        var iterator: io_iterator_t = 0
+        guard IORegistryEntryGetChildIterator(cpus, "IODeviceTree", &iterator) == KERN_SUCCESS else { return natural }
+        defer { IOObjectRelease(iterator) }
+
+        var efficiency: Set<Int> = []
+        while case let cpu = IOIteratorNext(iterator), cpu != 0 {
+            defer { IOObjectRelease(cpu) }
+            func property(_ key: String) -> Any? {
+                IORegistryEntryCreateCFProperty(cpu, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+            }
+            guard (property("cluster-type") as? Data)?.first == UInt8(ascii: "E") else { continue }
+            let id = property("logical-cpu-id") ?? property("cpu-id")
+            guard let number = (id as? NSNumber)?.intValue ?? (id as? Data)?.first.map(Int.init) else { continue }
+            efficiency.insert(number)
+        }
+        return order(total: layout.total, efficiency: efficiency, expected: layout.efficiency)
+    }()
+
+    static func order(total: Int, efficiency: Set<Int>, expected: Int) -> [Int] {
+        let natural = Array(0..<total)
+        guard efficiency.count == expected, efficiency.allSatisfy({ $0 < total }) else { return natural }
+        return natural.filter { !efficiency.contains($0) } + natural.filter { efficiency.contains($0) }
+    }
+
     static let gpuCoreCount: Int? = {
         let matching = IOServiceMatching("IOAccelerator")
         var iterator: io_iterator_t = 0

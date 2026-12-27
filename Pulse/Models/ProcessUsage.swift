@@ -1,24 +1,22 @@
-import Darwin
 import Foundation
 
+/// One process, as listed in an app's detail view.
 struct ProcessUsage: Identifiable, Equatable {
     let id: pid_t
     let name: String
-    let bundleID: String?
-    let cpuPercent: Double              // may exceed 100 (multi-core), Activity Monitor convention
+    let cpuPercent: Double              // may exceed 100 (multi-core)
     let memoryBytes: UInt64             // phys_footprint
+}
 
-    init(
-        id: pid_t,
-        name: String,
-        bundleID: String?,
-        cpuPercent: Double,
-        memoryBytes: UInt64
-    ) {
-        self.id = id
-        self.name = name
-        self.bundleID = bundleID
-        self.cpuPercent = cpuPercent.isFinite ? max(0, cpuPercent) : 0
-        self.memoryBytes = memoryBytes
-    }
+/// An app with everything that runs on its behalf, or a plain executable.
+struct AppUsage: Identifiable, Equatable {
+    let id: String                      // bundle path, or executable path
+    let name: String
+    let bundlePath: String?
+    var mainPID: pid_t                  // the bundle's own executable, if it runs
+    var cpuPercent: Double = 0          // 100 = one core
+    var memoryBytes: UInt64 = 0
+    var diskPerSec: Double = 0          // read and written, bytes/s
+    var watts: Double = 0
+    var processCount: Int = 1
 }

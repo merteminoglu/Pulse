@@ -72,13 +72,13 @@ final class GPUSampler: Sampler {
         return found
     }
 
-    private static func statistics(of service: io_service_t) -> [String: Any]? {
+    private static func statistics(of service: io_service_t) -> NSDictionary? {
         guard let stats = IORegistryEntryCreateCFProperty(
             service,
             "PerformanceStatistics" as CFString,
             kCFAllocatorDefault,
             0
-        )?.takeRetainedValue() as? [String: Any], !stats.isEmpty else {
+        )?.takeRetainedValue() as? NSDictionary, stats.count > 0 else {
             return nil
         }
         return stats
@@ -101,7 +101,7 @@ final class GPUSampler: Sampler {
         return best
     }
 
-    private static func makeSample(from stats: [String: Any]) -> GPUSample? {
+    private static func makeSample(from stats: NSDictionary) -> GPUSample? {
         let utilization = number(in: stats, keys: [
             "Device Utilization %",
             "GPU Activity(%)",
@@ -130,14 +130,11 @@ final class GPUSampler: Sampler {
             utilization: util,
             renderer: renderer,
             tiler: tiler,
-            memoryInUse: memBytes,
-            frequencyMHz: nil,
-            temperatureC: nil,
-            powerW: nil
+            memoryInUse: memBytes
         )
     }
 
-    private static func number(in dict: [String: Any], keys: [String]) -> Double? {
+    private static func number(in dict: NSDictionary, keys: [String]) -> Double? {
         for key in keys {
             if let num = dict[key] as? NSNumber {
                 var val = num.doubleValue
@@ -150,7 +147,7 @@ final class GPUSampler: Sampler {
         return nil
     }
 
-    private static func uint64Value(in dict: [String: Any], keys: [String]) -> UInt64? {
+    private static func uint64Value(in dict: NSDictionary, keys: [String]) -> UInt64? {
         for key in keys {
             if let num = dict[key] as? NSNumber {
                 let v = num.int64Value
