@@ -96,6 +96,7 @@ final class PanelRenderTests: XCTestCase {
     func testEveryPanelLaysOut() throws {
         let store = makeStore()
         let model = PanelModel(store: store)
+        model.uptime = { 3 * 86_400 + 4 * 3_600 + 12 * 60 }
         let units: [Metric: Double] = [.memory: 7.5e7, .disk: 6.6e5, .battery: 0.18]
         let rows = store.rows
         for dark in [true, false] {

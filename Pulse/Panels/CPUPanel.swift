@@ -46,7 +46,7 @@ struct CPUPanel: View {
             }
             HStack(spacing: Tokens.Panel.cardGap) {
                 Fact(label: "Load average", value: model.store.cpu.map { Fmt.load($0.load) } ?? Fmt.placeholder)
-                Fact(label: "Uptime", value: Fmt.uptime(SystemInfo.uptimeSeconds))
+                Fact(label: "Uptime", value: Fmt.uptime(model.uptime()))
             }
             PanelFooter(link: .activityMonitor)
         }

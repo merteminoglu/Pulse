@@ -13,6 +13,8 @@ final class PanelModel {
     private(set) var cursor: Double?
     private(set) var isPinned = false
     var expandedLane: Metric?
+    /// Fixed in tests, so pictures don't show a real one.
+    @ObservationIgnored var uptime: () -> TimeInterval = { SystemInfo.uptimeSeconds }
 
     private struct Frozen {
         let history: MetricHistory
