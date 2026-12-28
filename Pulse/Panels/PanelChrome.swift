@@ -68,6 +68,7 @@ struct PanelFooter: View {
         HStack {
             PanelButton(title: link.title, action: link.open)
             Spacer()
+            IconButton(symbol: "power", label: "Quit Pulse") { NSApp.terminate(nil) }
             IconButton(symbol: "gearshape", label: "Settings") { SettingsWindowController.shared.show() }
         }
         .padding(.horizontal, 4)

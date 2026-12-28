@@ -67,6 +67,7 @@ For **Open at Login**, move `Pulse.app` to `/Applications` first.
 | ← → in a panel | Go to the next item's panel; in Timeline, move through time |
 | Point at a chart | Read that moment. In Timeline, click to pin it |
 | Click an app | Show its details |
+| Click the power icon or the gear in a panel | Quit Pulse, or open Settings |
 | Right-click an item | Show or hide items, update interval, Settings, Quit |
 | ⌘-drag an item | Move it anywhere in the menu bar |
 | Esc or click outside | Close the panel |
