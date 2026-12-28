@@ -1,145 +1,77 @@
 import AppKit
 import SwiftUI
 
-struct PanelHeader<Trailing: View>: View {
-    let tile: String
-    let tint: Color
+/// Name, one fact about the hardware (or the moment pointed at), and range.
+struct PanelHeader: View {
+    let model: PanelModel
     let title: String
     let subtitle: String
-    @ViewBuilder let trailing: Trailing
-
-    init(
-        tile: String,
-        tint: Color,
-        title: String,
-        subtitle: String,
-        @ViewBuilder trailing: () -> Trailing
-    ) {
-        self.tile = tile
-        self.tint = tint
-        self.title = title
-        self.subtitle = subtitle
-        self.trailing = trailing()
-    }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            HStack(spacing: 10) {
-                Text(tile)
-                    .font(.system(size: 10, weight: .heavy))
-                    .tracking(0.3)
-                    .foregroundStyle(tint)
-                    .frame(width: 30, height: 30)
-                    .background(tint.opacity(0.18))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Text(subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            trailing
+        HStack(spacing: 8) {
+            Text(title).font(.panelTitle)
+            Text(model.cursorLabel ?? subtitle)
+                .font(.panelNote)
+                .monospacedDigit()
+                .foregroundStyle(Palette.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            RangePicker(model: model)
         }
-        .padding(.bottom, 12)
+        .frame(height: 21)
     }
 }
 
-struct PanelSection<Content: View>: View {
-    let title: String?
-    let detail: String?
-    @ViewBuilder let content: Content
-
-    init(
-        title: String? = nil,
-        detail: String? = nil,
-        @ViewBuilder content: () -> Content
-    ) {
-        self.title = title
-        self.detail = detail
-        self.content = content()
-    }
+/// Shown instead of a number for a moment without data.
+struct NoReading: View {
+    let isLive: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Divider()
-                .opacity(0.5)
-                .padding(.bottom, 10)
+        Text(isLive ? "Measuring" : "No data")
+            .font(.system(size: 19, weight: .semibold))
+            .foregroundStyle(Palette.secondary)
+            .frame(height: 36)
+    }
+}
 
-            if title != nil || detail != nil {
-                HStack {
-                    if let title {
-                        Text(title)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if let detail {
-                        Text(detail)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                .padding(.bottom, 7)
-            }
+enum PanelLink {
+    case activityMonitor, network, storage, battery
 
-            content
+    var title: String {
+        switch self {
+        case .activityMonitor: return "Open Activity Monitor"
+        case .network: return "Open Network Settings"
+        case .storage: return "Open Storage Settings"
+        case .battery: return "Open Battery Settings"
         }
-        .padding(.top, Tokens.Panel.sectionGap)
+    }
+
+    func open() {
+        let pane: String
+        switch self {
+        case .activityMonitor:
+            let url = URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app")
+            NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            return
+        case .network: pane = "com.apple.Network-Settings.extension"
+        case .storage: pane = "com.apple.settings.Storage"
+        case .battery: pane = "com.apple.Battery-Settings.extension"
+        }
+        if let url = URL(string: "x-apple.systempreferences:\(pane)") { NSWorkspace.shared.open(url) }
     }
 }
 
 struct PanelFooter: View {
-    let primary: (title: String, action: () -> Void)
-    let onOptions: () -> Void
+    let link: PanelLink
 
     var body: some View {
-        HStack(spacing: 8) {
-            FooterButton(title: primary.title, action: primary.action)
-            FooterButton(title: "Options…", action: onOptions)
+        HStack {
+            PanelButton(title: link.title, action: link.open)
+            Spacer()
+            IconButton(symbol: "power", label: "Quit Pulse") { NSApp.terminate(nil) }
+            IconButton(symbol: "gearshape", label: "Settings") { SettingsWindowController.shared.show() }
         }
-        .padding(.top, 13)
-    }
-
-    static func openActivityMonitor() {
-        let url = URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app")
-        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
-    }
-
-    static func openNetworkSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.Network-Settings.extension") {
-            NSWorkspace.shared.open(url)
-        }
-    }
-}
-
-private struct FooterButton: View {
-    let title: String
-    let action: () -> Void
-    @State private var isHovered = false
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12, weight: .regular))
-                .foregroundStyle(.primary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.primary.opacity(isHovered ? 0.15 : 0.08))
-                )
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            isHovered = hovering
-        }
+        .padding(.horizontal, 4)
+        .padding(.top, 6)
     }
 }

@@ -1,8 +1,7 @@
 import AppKit
-import ServiceManagement
 
-/// Right-click menu on any Pulse item (and the panels' "Options…" button):
-/// show/hide each metric, open at login, quit.
+/// Right-click menu on any Pulse item: show or hide each one, the update
+/// interval, settings, quit.
 @MainActor
 final class OptionsMenu: NSObject {
     static let shared = OptionsMenu()
@@ -16,10 +15,6 @@ final class OptionsMenu: NSObject {
         buildMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.height + 4), in: view)
     }
 
-    func popUpAtMouse() {
-        buildMenu().popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
-    }
-
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -27,7 +22,7 @@ final class OptionsMenu: NSObject {
         menu.addItem(.sectionHeader(title: "Show in Menu Bar"))
         let visibleCount = items.filter(\.isVisible).count
         for controller in items {
-            let entry = NSMenuItem(title: Self.title(for: controller.metric),
+            let entry = NSMenuItem(title: controller.metric.title,
                                    action: #selector(toggleVisibility(_:)), keyEquivalent: "")
             entry.target = self
             entry.representedObject = controller.metric.rawValue
@@ -58,12 +53,11 @@ final class OptionsMenu: NSObject {
             menu.addItem(refresh)
         }
 
-        let login = NSMenuItem(title: "Open at Login", action: #selector(toggleLaunchAtLogin(_:)), keyEquivalent: "")
-        login.target = self
-        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        menu.addItem(login)
-
         menu.addItem(.separator())
+
+        let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings(_:)), keyEquivalent: ",")
+        settings.target = self
+        menu.addItem(settings)
 
         let quit = NSMenuItem(title: "Quit Pulse", action: #selector(quit(_:)), keyEquivalent: "q")
         quit.target = self
@@ -72,20 +66,20 @@ final class OptionsMenu: NSObject {
         return menu
     }
 
-    private static func title(for metric: Metric) -> String {
-        switch metric {
-        case .cpu: return "CPU"
-        case .gpu: return "GPU"
-        case .memory: return "Memory"
-        case .network: return "Network"
-        }
-    }
-
     @objc
     private func toggleVisibility(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
               let controller = items.first(where: { $0.metric.rawValue == raw }) else { return }
-        controller.isVisible.toggle()
+        setVisible(!controller.isVisible, controller.metric)
+    }
+
+    var visibleMetrics: Set<Metric> { Set(items.filter(\.isVisible).map(\.metric)) }
+
+    func setVisible(_ visible: Bool, _ metric: Metric) {
+        guard let controller = items.first(where: { $0.metric == metric }), controller.isVisible != visible else { return }
+        // Keep at least one item, or there'd be no way back into Pulse.
+        if !visible, visibleMetrics.count == 1 { return }
+        controller.isVisible = visible
         onVisibilityChange?()
     }
 
@@ -95,25 +89,8 @@ final class OptionsMenu: NSObject {
     }
 
     @objc
-    private func toggleLaunchAtLogin(_ sender: NSMenuItem) {
-        let service = SMAppService.mainApp
-        do {
-            if service.status == .enabled {
-                try service.unregister()
-            } else {
-                try service.register()
-            }
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = "Couldn't change Open at Login"
-            alert.informativeText = error.localizedDescription
-            NSApp.activate(ignoringOtherApps: true)
-            alert.runModal()
-        }
-        // macOS may hold the request until it's allowed in Login Items settings.
-        if service.status == .requiresApproval {
-            SMAppService.openSystemSettingsLoginItems()
-        }
+    private func openSettings(_ sender: NSMenuItem) {
+        SettingsWindowController.shared.show()
     }
 
     @objc

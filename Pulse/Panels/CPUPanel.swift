@@ -1,88 +1,76 @@
-import AppKit
 import SwiftUI
 
 struct CPUPanel: View {
-    let store: MetricsStore
+    let model: PanelModel
 
     var body: some View {
-        let sample = store.cpu
+        let points = model.points
+        let frame = model.timeframe
+        let shown = model.shown(in: points)?.cpu
         let layout = SystemInfo.coreLayout
-        let history = store.cpuHistory.elements
 
-        VStack(alignment: .leading, spacing: 0) {
-            PanelHeader(
-                tile: "CPU",
-                tint: .blue,
-                title: "Processor",
-                subtitle: "\(SystemInfo.chipName) · \(layout.total) cores"
-            ) {
-                if let sample {
-                    Text(Fmt.percent(sample.total))
-                        .font(.system(size: 26, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(Thresholds.panelColor(sample.total))
-                        .animation(.easeInOut(duration: Tokens.Motion.color), value: Thresholds.panelColor(sample.total))
-                } else {
-                    Text(Fmt.placeholder)
-                        .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(.secondary)
+        VStack(spacing: Tokens.Panel.cardGap) {
+            Card {
+                PanelHeader(model: model, title: "CPU", subtitle: SystemInfo.chipName)
+                HStack(alignment: .lastTextBaseline) {
+                    if let shown {
+                        Figure(Fmt.percent(shown.total))
+                        Spacer()
+                        KeyedValue(color: Palette.cpu, label: "User", value: Fmt.share(shown.user))
+                        KeyedValue(color: Palette.cpuSystem, label: "System", value: Fmt.share(shown.system))
+                            .padding(.leading, 6)
+                    } else {
+                        NoReading(isLive: model.cursor == nil)
+                    }
                 }
+                .padding(.top, 5)
+                HistoryChart(
+                    points: points, frame: frame,
+                    series: [
+                        ChartSeries(color: Palette.Drawn.cpuSystem, fill: 0.5) { $0.cpu?.system },
+                        ChartSeries(color: Palette.Drawn.cpu, fill: 0.28) { $0.cpu?.user }
+                    ],
+                    maximum: 100, label: Fmt.percent)
+                    .scrubbing(model)
+                    .padding(.top, 9)
+                TimeAxis(frame: frame).padding(.top, 4)
             }
-
-            AreaGraph(
-                up: [
-                    AreaSeries(values: history.map(\.total), max: 100, color: .blue),
-                    AreaSeries(values: history.map(\.system), max: 100, color: .red)
-                ]
-            )
-
-            VStack(spacing: 0) {
-                LegendRow(
-                    dot: .blue,
-                    label: "User",
-                    value: sample.map { Fmt.percent1($0.user) } ?? Fmt.placeholder
-                )
-                LegendRow(
-                    dot: .red,
-                    label: "System",
-                    value: sample.map { Fmt.percent1($0.system) } ?? Fmt.placeholder
-                )
-                LegendRow(
-                    dot: .primary.opacity(0.22),
-                    label: "Idle",
-                    value: sample.map { Fmt.percent1($0.idle) } ?? Fmt.placeholder
-                )
+            Card {
+                CardTitle(title: "Cores", note: shown.map { summary($0.cores, layout) } ?? "").padding(.bottom, 8)
+                CoreHistory(points: points, frame: frame, layout: layout).scrubbing(model)
             }
-            .padding(.top, 10)
-
-            PanelSection(
-                title: "Cores",
-                detail: layout.efficiency > 0
-                    ? "\(layout.performance) Performance · \(layout.efficiency) Efficiency"
-                    : "\(layout.performance) Cores"
-            ) {
-                CoreBars(values: sample?.perCore ?? [], layout: layout)
+            Card {
+                let perCore = model.prefs.cpuPerCore ? Double(layout.total) : 1
+                AppList(model: model, note: perCore > 1 ? "100% is one core" : "Share of this Mac",
+                        color: Palette.cpu, maximum: 100) { Fmt.share($0 * perCore) }
             }
-
-            PanelSection(title: "Top Processes") {
-                ProcessList(items: store.topCPU.map { ($0, Fmt.percent1($0.cpuPercent)) })
+            HStack(spacing: Tokens.Panel.cardGap) {
+                Fact(label: "Load average", value: model.store.cpu.map { Fmt.load($0.load) } ?? Fmt.placeholder)
+                Fact(label: "Uptime", value: Fmt.uptime(model.uptime()))
             }
-
-            PanelSection {
-                LegendRow(
-                    label: "Load Average",
-                    value: sample.map { Fmt.load($0.load) } ?? Fmt.placeholder
-                )
-                LegendRow(
-                    label: "Uptime",
-                    value: Fmt.uptime(SystemInfo.uptimeSeconds)
-                )
-            }
-
-            PanelFooter(
-                primary: ("Activity Monitor", PanelFooter.openActivityMonitor),
-                onOptions: { OptionsMenu.shared.popUpAtMouse() }
-            )
+            PanelFooter(link: .activityMonitor)
         }
+    }
+
+    private func summary(_ cores: [Float], _ layout: CoreLayout) -> String {
+        func mean(_ slice: ArraySlice<Float>) -> String {
+            Fmt.percent(slice.isEmpty ? 0 : Double(slice.reduce(0, +)) / Double(slice.count))
+        }
+        guard layout.efficiency > 0 else { return "\(layout.total) cores" }
+        return "Performance \(mean(cores.prefix(layout.performance))), Efficiency \(mean(cores.dropFirst(layout.performance)))"
+    }
+}
+
+/// A single fact in a small card of its own.
+struct Fact: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        Card {
+            Text(label).font(.panelNote).foregroundStyle(Palette.secondary)
+            Text(value).font(.panelBody).monospacedDigit().lineLimit(1).minimumScaleFactor(0.85).padding(.top, 2)
+        }
+        .accessibilityElement(children: .combine)
     }
 }

@@ -20,20 +20,12 @@ private final class FloatingPanelWindow: NSPanel {
     }
 }
 
-/// Reports SwiftUI content size changes (process list filling in, GPU rows
-/// appearing) so the panel window can grow or shrink to match.
-private final class PanelHostingView<Content: View>: NSHostingView<Content> {
-    var onContentSizeChange: (() -> Void)?
-
-    override func invalidateIntrinsicContentSize() {
-        super.invalidateIntrinsicContentSize()
-        onContentSizeChange?()
-    }
-}
-
 @MainActor
 final class PanelController: NSObject, NSWindowDelegate {
     private let store: MetricsStore
+    private let model: PanelModel
+    /// Left and right arrow: the neighbouring item's panel.
+    var onStep: ((Int) -> Void)?
     private var panelWindow: FloatingPanelWindow?
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
@@ -41,11 +33,14 @@ final class PanelController: NSObject, NSWindowDelegate {
     // Geometry of the open panel; its top edge stays pinned under the menu bar.
     private var panelTopY: CGFloat = 0
     private var panelX: CGFloat = 0
+    private var panelWidth: CGFloat = Tokens.Panel.width
     private var panelMaxHeight: CGFloat = 0
     private var fitScheduled = false
+    private var contentHeight: CGFloat = 0
 
     init(store: MetricsStore) {
         self.store = store
+        model = PanelModel(store: store)
         super.init()
     }
 
@@ -60,6 +55,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     func close() {
         guard store.openPanel != nil else { return }
         store.openPanel = nil
+        model.unpin()
 
         if let monitor = globalClickMonitor {
             NSEvent.removeMonitor(monitor)
@@ -84,39 +80,50 @@ final class PanelController: NSObject, NSWindowDelegate {
             MainActor.assumeIsolated {
                 guard let self, self.store.openPanel == nil else { return }
                 self.panelWindow?.contentView = nil
-                ProcessIconCache.removeAll()
+                AppIconCache.removeAll()
+                self.store.identities.removeAll()
             }
         }
     }
 
     private func show(_ metric: Metric, anchor: NSStatusBarButton) {
         let wasOpen = (store.openPanel != nil)
+        store.inspectedID = nil
         store.openPanel = metric
+        model.unpin()
 
         let window = ensurePanelWindow()
-        guard let buttonWindow = anchor.window,
-              let screen = buttonWindow.screen ?? NSScreen.main else {
-            return
-        }
+        guard let buttonWindow = anchor.window, let screen = buttonWindow.screen ?? NSScreen.main else { return }
 
         let maxHeight = max(240, screen.visibleFrame.height - 48)
-        let rootView = PanelHostView(metric: metric, store: store, maxHeight: maxHeight)
-        let hostingView = PanelHostingView(rootView: rootView)
+        let hostingView = NSHostingView(rootView: PanelHostView(metric: metric, model: model, maxHeight: maxHeight) { [weak self] in
+            self?.scheduleFit(height: $0)
+        })
         hostingView.sizingOptions = [.intrinsicContentSize]
 
-        let width = Tokens.Panel.width
-        let buttonFrame = buttonWindow.frame
+        let width = Tokens.Panel.width(for: metric)
+        panelWidth = width
         let minX = screen.visibleFrame.minX + Tokens.Panel.screenInset
         let maxX = screen.visibleFrame.maxX - width - Tokens.Panel.screenInset
-        panelX = min(max(buttonFrame.minX, minX), maxX)
-        panelTopY = buttonFrame.minY - Tokens.Panel.gapBelowMenuBar
+        let buttonFrame = buttonWindow.frame
+        // An item in the menu bar's overflow has no place on screen: stay
+        // where the last panel was, or open at the end of the menu bar.
+        let isInMenuBar = buttonFrame.maxY > screen.visibleFrame.maxY && buttonFrame.minY < screen.frame.maxY
+            && buttonFrame.midX > screen.frame.minX && buttonFrame.midX < screen.frame.maxX
+        if isInMenuBar {
+            panelX = min(max(buttonFrame.minX, minX), maxX)
+            panelTopY = buttonFrame.minY - Tokens.Panel.gapBelowMenuBar
+        } else {
+            panelX = wasOpen ? min(panelX, maxX) : maxX
+            panelTopY = screen.visibleFrame.maxY - Tokens.Panel.gapBelowMenuBar
+        }
         panelMaxHeight = maxHeight
 
         let targetFrame = frameFitting(hostingView)
+        // From here on the content reports its height as it lays out. Leaving
+        // this on would measure the whole panel a second time every tick.
+        hostingView.sizingOptions = []
         window.contentView = hostingView
-        hostingView.onContentSizeChange = { [weak self] in
-            self?.scheduleFitToContent()
-        }
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if !wasOpen {
@@ -150,21 +157,25 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     private func frameFitting(_ view: NSView) -> NSRect {
-        let height = min(panelMaxHeight, max(1, view.fittingSize.height))
-        return NSRect(x: panelX, y: panelTopY - height, width: Tokens.Panel.width, height: height)
+        frame(height: view.fittingSize.height)
     }
 
-    /// Coalesces size invalidations into one resize per runloop turn.
-    private func scheduleFitToContent() {
+    private func frame(height: CGFloat) -> NSRect {
+        let height = min(panelMaxHeight, max(1, height))
+        return NSRect(x: panelX, y: panelTopY - height, width: panelWidth, height: height)
+    }
+
+    /// Coalesces size changes into one resize per runloop turn, outside the
+    /// layout that reported them.
+    private func scheduleFit(height: CGFloat) {
+        contentHeight = height
         guard !fitScheduled else { return }
         fitScheduled = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.fitScheduled = false
-            guard self.store.openPanel != nil,
-                  let window = self.panelWindow,
-                  let content = window.contentView else { return }
-            let target = self.frameFitting(content)
+            guard self.store.openPanel != nil, let window = self.panelWindow else { return }
+            let target = self.frame(height: self.contentHeight)
             if abs(window.frame.height - target.height) > 0.5 {
                 window.setFrame(target, display: true)
             }
@@ -208,15 +219,28 @@ final class PanelController: NSObject, NSWindowDelegate {
 
         if localKeyMonitor == nil {
             localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                if event.keyCode == 53 {
-                    Task { @MainActor [weak self] in
-                        self?.close()
-                    }
-                    return nil
-                }
-                return event
+                let handled = MainActor.assumeIsolated { self?.handleKey(event) ?? false }
+                return handled ? nil : event
             }
         }
+    }
+
+    private func handleKey(_ event: NSEvent) -> Bool {
+        // The settings window has its own use for these keys.
+        guard event.window === panelWindow, store.openPanel != nil else { return false }
+        switch event.keyCode {
+        case 53:    // Escape backs out one step at a time
+            if model.isPinned { model.unpin() }
+            else if store.inspectedID != nil { store.inspectedID = nil }
+            else { DispatchQueue.main.async { [weak self] in self?.close() } }
+        case 123, 124:
+            let direction = event.keyCode == 124 ? 1 : -1
+            guard store.inspectedID == nil else { return false }
+            if store.openPanel == .timeline { model.step(direction) } else { onStep?(direction) }
+        default:
+            return false
+        }
+        return true
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -245,49 +269,67 @@ private struct VisualEffectMaterialView: NSViewRepresentable {
 
 private struct PanelHostView: View {
     let metric: Metric
-    let store: MetricsStore
+    let model: PanelModel
     let maxHeight: CGFloat
+    let onHeightChange: (CGFloat) -> Void
+    @State private var needsScrolling = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appeared = false
 
     var body: some View {
-        // Natural height when it fits on screen; scroll only when it doesn't.
-        ViewThatFits(in: .vertical) {
-            panelContent
-            ScrollView(.vertical, showsIndicators: false) {
-                panelContent
+        let shape = RoundedRectangle(cornerRadius: Tokens.Panel.radius, style: .continuous)
+        Group {
+            if needsScrolling {
+                ScrollView(.vertical, showsIndicators: false) { content }
+            } else {
+                content
             }
         }
-        .frame(width: Tokens.Panel.width)
-        .frame(maxHeight: maxHeight)
+        .frame(width: Tokens.Panel.width(for: metric))
+        .frame(maxHeight: maxHeight, alignment: .top)
         .background(VisualEffectMaterialView())
-        .clipShape(RoundedRectangle(cornerRadius: Tokens.Panel.radius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Tokens.Panel.radius, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.5)
-        )
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.5))
         .scaleEffect(appeared || reduceMotion ? 1.0 : Tokens.Motion.scale, anchor: .top)
         .onAppear {
-            withAnimation(.easeOut(duration: Tokens.Motion.open)) {
-                appeared = true
-            }
+            withAnimation(.easeOut(duration: Tokens.Motion.open)) { appeared = true }
         }
     }
 
-    private var panelContent: some View {
+    /// Natural height; scrolls only when the screen is too short for it.
+    private var content: some View {
+        PanelContent(metric: metric, model: model)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self, of: \.size.height) { height in
+                needsScrolling = height > maxHeight
+                onHeightChange(height)
+            }
+    }
+}
+
+/// A panel's content without its window, so it can also be rendered in tests.
+struct PanelContent: View {
+    let metric: Metric
+    let model: PanelModel
+
+    var body: some View {
         Group {
-            switch metric {
-            case .cpu:
-                CPUPanel(store: store)
-            case .gpu:
-                GPUPanel(store: store)
-            case .memory:
-                MemoryPanel(store: store)
-            case .network:
-                NetworkPanel(store: store)
+            if let id = model.store.inspectedID {
+                AppInspector(model: model, id: id).id(id)
+            } else {
+                switch metric {
+                case .cpu: CPUPanel(model: model)
+                case .gpu: GPUPanel(model: model)
+                case .memory: MemoryPanel(model: model)
+                case .disk: DiskPanel(model: model)
+                case .network: NetworkPanel(model: model)
+                case .battery: BatteryPanel(model: model)
+                case .timeline: TimelinePanel(model: model)
+                }
             }
         }
-        .padding(Tokens.Panel.padding)
-        .frame(width: Tokens.Panel.width)
+        .font(.panelBody)
+        .padding(Tokens.Panel.inset)
+        .frame(width: Tokens.Panel.width(for: metric))
     }
 }

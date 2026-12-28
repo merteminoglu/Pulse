@@ -1,25 +1,81 @@
 import AppKit
 
-/// What a status item shows, already formatted.
+/// What a status item shows, already formatted. Charts are rounded to the
+/// pixels they are drawn with, so an unchanged picture compares equal.
 enum StatusItemContent: Equatable {
     case stat(label: String, value: String)
-    case network(up: String, down: String)
+    case rates(first: String, firstMark: String, second: String, secondMark: String)
+    case graph(label: String, levels: [UInt8])
+    case bar(label: String, level: UInt8)
+    case lanes([UInt8])
+
+    /// Half points: the finest step a Retina menu bar can show.
+    static let steps = Double(Tokens.MenuBar.chartHeight * 2)
 
     @MainActor
     init(metric: Metric, store: MetricsStore) {
-        switch metric {
-        case .cpu:
-            self = .stat(label: "CPU", value: store.cpu.map { Fmt.percent($0.total) } ?? Fmt.placeholder)
-        case .gpu:
-            self = .stat(label: "GPU", value: store.gpu.map { Fmt.percent($0.utilization) } ?? Fmt.placeholder)
-        case .memory:
-            self = .stat(label: "MEM", value: store.memory.map { Fmt.percent($0.usedPercent) } ?? Fmt.placeholder)
-        case .network:
-            self = .network(
-                up: store.network.map { Fmt.rate($0.txPerSec) } ?? Fmt.placeholder,
-                down: store.network.map { Fmt.rate($0.rxPerSec) } ?? Fmt.placeholder
-            )
+        if metric == .timeline {
+            self = .lanes([
+                Self.level(store.cpu?.total),
+                Self.level(store.gpu?.utilization),
+                Self.level(store.memory?.pressurePercent),
+                Self.level(store.disk.map { Self.logShare($0.readPerSec + $0.writePerSec) }),
+                Self.level(store.network.map { Self.logShare($0.rxPerSec + $0.txPerSec) })
+            ])
+            return
         }
+        switch store.prefs.style(metric) {
+        case .number:
+            self = Self.number(metric, store)
+        case .graph:
+            let recent = store.history.minute.suffix(Tokens.MenuBar.graphBars)
+            self = .graph(label: metric.menuBarLabel, levels: recent.map { Self.level(Self.percent(metric, $0)) })
+        case .bar:
+            self = .bar(label: metric.menuBarLabel, level: Self.level(store.history.last.flatMap { Self.percent(metric, $0) }))
+        }
+    }
+
+    @MainActor
+    private static func number(_ metric: Metric, _ store: MetricsStore) -> StatusItemContent {
+        func stat(_ value: Double?) -> StatusItemContent {
+            .stat(label: metric.menuBarLabel, value: value.map(Fmt.percent) ?? Fmt.placeholder)
+        }
+        switch metric {
+        case .cpu: return stat(store.cpu?.total)
+        case .gpu: return stat(store.gpu?.utilization)
+        case .memory: return stat(store.memory?.usedPercent)
+        case .battery: return stat(store.battery?.level)
+        case .network:
+            return .rates(first: store.network.map { Fmt.compactRate($0.txPerSec) } ?? Fmt.placeholder, firstMark: "↑",
+                          second: store.network.map { Fmt.compactRate($0.rxPerSec) } ?? Fmt.placeholder, secondMark: "↓")
+        case .disk:
+            return .rates(first: store.disk.map { Fmt.compactRate($0.readPerSec) } ?? Fmt.placeholder, firstMark: "R",
+                          second: store.disk.map { Fmt.compactRate($0.writePerSec) } ?? Fmt.placeholder, secondMark: "W")
+        case .timeline: return .lanes([])
+        }
+    }
+
+    private static func percent(_ metric: Metric, _ s: Snapshot) -> Double? {
+        switch metric {
+        case .cpu: return s.cpu?.total
+        case .gpu: return s.gpu
+        case .memory: return s.memory.map { $0.used / Double(SystemInfo.physicalMemory) * 100 }
+        case .disk: return s.disk.map { logShare($0.total) }
+        case .network: return s.network.map { logShare($0.total) }
+        case .battery: return s.battery?.level
+        case .timeline: return nil
+        }
+    }
+
+    private static func level(_ percent: Double?) -> UInt8 {
+        UInt8(min(100, max(0, percent ?? 0)) / 100 * steps)
+    }
+
+    /// Rates have no ceiling: 1 KB/s is empty and 1 GB/s is full, in even
+    /// steps per factor of ten.
+    static func logShare(_ bytesPerSec: Double) -> Double {
+        guard bytesPerSec > 1_000 else { return 0 }
+        return min(100, log10(bytesPerSec / 1_000) / 6 * 100)
     }
 }
 
@@ -96,7 +152,7 @@ enum StatusItemImage {
         let style: Style
     }
 
-    /// Labels and percentages: bounded by construction (three labels, the
+    /// Labels and percentages: bounded by construction (six labels, the
     /// placeholder and 0–100%), so kept for good.
     private static var lines: [LineKey: Line] = [:]
     /// Network rates rarely repeat; keep only the ones in recent use.
@@ -129,9 +185,9 @@ enum StatusItemImage {
                 bottom.draw(in: context, x: 0, rowY: y + 9, rowHeight: 13, scale: scale, rounding: .up)
             }
 
-        case let .network(up, down):
-            let arrows = [line("↑", .net), line("↓", .net)]
-            let rates = [line(up, .net), line(down, .net)]
+        case let .rates(first, firstMark, second, secondMark):
+            let arrows = [line(firstMark, .net), line(secondMark, .net)]
+            let rates = [line(first, .net), line(second, .net)]
             let arrowWidth = arrows.map(\.width).max() ?? 0
             let rateWidth = max(Tokens.MenuBar.netWidth, rates.map(\.width).max() ?? 0)
             let rateX = arrowWidth + 3
@@ -147,6 +203,41 @@ enum StatusItemImage {
                                   scale: scale, rounding: .toNearestOrAwayFromZero)
                 }
             }
+
+        case let .graph(label, levels):
+            let bar: CGFloat = 2, gap: CGFloat = 1
+            let count = Tokens.MenuBar.graphBars
+            let chartWidth = CGFloat(count) * (bar + gap) - gap + 4
+            let text = line(label, .label)
+            let x = text.height + 1
+            width = x + chartWidth
+            draw = { context, _ in
+                let y = (height - Tokens.MenuBar.chartHeight) / 2
+                drawSideways(text, in: context, height: height)
+                fill(CGRect(x: x, y: y, width: chartWidth, height: Tokens.MenuBar.chartHeight), radius: 3, alpha: 0.18, in: context)
+                for (i, level) in levels.enumerated() {
+                    let h = max(0.5, CGFloat(level) / 2 - 3)
+                    let left = x + 2 + CGFloat(count - levels.count + i) * (bar + gap)
+                    fill(CGRect(x: left, y: y + Tokens.MenuBar.chartHeight - 1.5 - h, width: bar, height: h), radius: 0.5, in: context)
+                }
+            }
+
+        case let .bar(label, level):
+            let text = line(label, .label)
+            let x = text.height + 1
+            width = x + 7
+            draw = { context, _ in
+                drawSideways(text, in: context, height: height)
+                drawBar(level, x: x, width: 7, height: height, in: context)
+            }
+
+        case let .lanes(levels):
+            width = CGFloat(levels.count) * 6 - 1.5
+            draw = { context, _ in
+                for (i, level) in levels.enumerated() {
+                    drawBar(level, x: CGFloat(i) * 6, width: 4.5, height: height, in: context)
+                }
+            }
         }
 
         let image = NSImage(size: NSSize(width: retinaCeil(width), height: height), flipped: true) { _ in
@@ -160,6 +251,31 @@ enum StatusItemImage {
         }
         image.isTemplate = true
         return image
+    }
+
+    private static func fill(_ rect: CGRect, radius: CGFloat, alpha: CGFloat = 1, in context: CGContext) {
+        context.setFillColor(CGColor(gray: 0, alpha: alpha))
+        let r = min(radius, rect.width / 2, rect.height / 2)
+        context.addPath(CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil))
+        context.fillPath()
+    }
+
+    private static func drawBar(_ level: UInt8, x: CGFloat, width: CGFloat, height: CGFloat, in context: CGContext) {
+        let full = Tokens.MenuBar.chartHeight
+        let y = (height - full) / 2
+        fill(CGRect(x: x, y: y, width: width, height: full), radius: 1.5, alpha: 0.26, in: context)
+        let h = max(1, CGFloat(level) / 2)
+        fill(CGRect(x: x, y: y + full - h, width: width, height: h), radius: 1.5, in: context)
+    }
+
+    /// The label reads upwards along the left edge of a chart.
+    private static func drawSideways(_ text: Line, in context: CGContext, height: CGFloat) {
+        context.saveGState()
+        context.translateBy(x: 0, y: (height + text.width) / 2)
+        context.rotate(by: -.pi / 2)
+        context.textPosition = CGPoint(x: 0, y: text.ascent - 0.5)
+        CTLineDraw(text.ctLine, context)
+        context.restoreGState()
     }
 
     /// Item widths land on the 2x pixel grid, as SwiftUI sized them at 2x.

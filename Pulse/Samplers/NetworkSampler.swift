@@ -9,6 +9,7 @@ struct RawInterfaceCounters: Equatable {
     let rxBytes: UInt64
     let txBytes: UInt64
     let baudrate: UInt64
+    var index: Int32 = 0
 }
 
 final class NetworkSampler: Sampler {
@@ -51,13 +52,11 @@ final class NetworkSampler: Sampler {
     static func shouldIncludeInterface(name: String, flags: Int32) -> Bool {
         let isUp = (flags & Int32(IFF_UP)) != 0
         let isLoopback = (flags & Int32(IFF_LOOPBACK)) != 0
-        guard isUp && !isLoopback else { return false }
-        for prefix in excludedPrefixes {
-            if name.hasPrefix(prefix) {
-                return false
-            }
-        }
-        return true
+        return isUp && !isLoopback && isCandidate(name)
+    }
+
+    private static func isCandidate(_ name: String) -> Bool {
+        !excludedPrefixes.contains { name.hasPrefix($0) }
     }
 
     func sample(now: ContinuousClock.Instant) -> NetworkSample? {
@@ -128,11 +127,58 @@ final class NetworkSampler: Sampler {
         primaryProvider(countersProvider())
     }
 
-    /// Reused across reads (the list is ~15 KB) so a tick is one sysctl with
-    /// no size probe or allocation. Only touched from the main thread.
-    private static var interfaceListBuffer = [UInt8](repeating: 0, count: 32 * 1024)
+    // MARK: - Counters
+
+    /// The interfaces that count towards the totals, by kernel index. The
+    /// full list (about 30 on a current Mac) is only read for their names: it
+    /// costs far more, and macOS cuts its counters to 32 bits for ordinary
+    /// apps, so they wrap every 4 GB. Only touched from the main thread.
+    private static var watched: [(index: Int32, name: String)] = []
+    private static var watchedCount: Int32 = -1     // of all interfaces, when `watched` was made
+    private static var readsUntilRefresh = 0
 
     static func readInterfaceCounters() -> [RawInterfaceCounters] {
+        let count = interfaceCount()
+        readsUntilRefresh -= 1
+        if count != watchedCount || readsUntilRefresh <= 0 {
+            // Interfaces that are down stay on the list, so one coming up
+            // counts from the next reading on.
+            watched = readInterfaceList().filter { isCandidate($0.name) }.map { ($0.index, $0.name) }
+            watchedCount = count
+            readsUntilRefresh = 60
+        }
+        var result: [RawInterfaceCounters] = []
+        for interface in watched {
+            guard let counters = readInterface(index: interface.index, name: interface.name) else {
+                readsUntilRefresh = 0
+                continue
+            }
+            result.append(counters)
+        }
+        return result
+    }
+
+    private static func interfaceCount() -> Int32 {
+        var mib: [Int32] = [CTL_NET, PF_LINK, NETLINK_GENERIC, IFMIB_SYSTEM, IFMIB_IFCOUNT]
+        var count: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        return sysctl(&mib, 5, &count, &size, nil, 0) == 0 ? count : -1
+    }
+
+    private static func readInterface(index: Int32, name: String) -> RawInterfaceCounters? {
+        var mib: [Int32] = [CTL_NET, PF_LINK, NETLINK_GENERIC, IFMIB_IFDATA, index, IFDATA_GENERAL]
+        var data = ifmibdata()
+        var size = MemoryLayout<ifmibdata>.size
+        guard sysctl(&mib, 6, &data, &size, nil, 0) == 0 else { return nil }
+        return RawInterfaceCounters(name: name, flags: Int32(bitPattern: data.ifmd_flags),
+                                    rxBytes: data.ifmd_data.ifi_ibytes, txBytes: data.ifmd_data.ifi_obytes,
+                                    baudrate: data.ifmd_data.ifi_baudrate, index: index)
+    }
+
+    /// Reused across reads: the list is about 15 KB.
+    private static var interfaceListBuffer = [UInt8](repeating: 0, count: 32 * 1024)
+
+    static func readInterfaceList() -> [RawInterfaceCounters] {
         var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
         // Borrow the buffer rather than copy it: a second reference would
         // make the array copy itself on the first write.
@@ -179,7 +225,8 @@ final class NetworkSampler: Sampler {
                                         flags: hdr2.ifm_flags,
                                         rxBytes: hdr2.ifm_data.ifi_ibytes,
                                         txBytes: hdr2.ifm_data.ifi_obytes,
-                                        baudrate: hdr2.ifm_data.ifi_baudrate
+                                        baudrate: hdr2.ifm_data.ifi_baudrate,
+                                        index: Int32(hdr2.ifm_index)
                                     )
                                 )
                             }
