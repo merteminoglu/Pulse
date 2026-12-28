@@ -25,7 +25,7 @@
 - **App details:** what an app uses, who signed it, where it runs from and what started it. Code without a developer signature is marked.
 - **Alerts** for CPU, memory pressure, disk space and busy apps. All off until you turn them on.
 - **Your layout:** ⌘-drag items to reorder them among other menu bar apps, or hide the ones you don't need.
-- **Light on resources:** under 1% CPU and about 15 MB of memory while its panels are closed. Items hidden in the menu bar's overflow aren't drawn at all.
+- **Light on resources:** under 1% CPU and 15–20 MB of memory while its panels are closed. Items hidden in the menu bar's overflow aren't drawn at all.
 - **Private:** everything is read locally from macOS. History is kept in memory only, and Pulse makes no network requests.
 
 <p align="center">
