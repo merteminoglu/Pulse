@@ -197,6 +197,27 @@ final class RegressionTests: XCTestCase {
         store.openPanel = nil
     }
 
+    // MARK: - Menu bar
+
+    /// A percentage not shown before used to cost as much as a whole tick.
+    func testANewPercentageIsCheapToDraw() {
+        func instructions() -> UInt64 {
+            var usage = rusage_info_v4()
+            _ = withUnsafeMutablePointer(to: &usage) {
+                $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0) }
+            }
+            return usage.ri_instructions
+        }
+        var costs: [UInt64] = []
+        for i in 0..<9 {
+            _ = StatusItemImage.make(.rates(first: "\(i).7 KB/s", firstMark: "↑", second: "\(i).3 KB/s", secondMark: "↓"))
+            let before = instructions()
+            _ = StatusItemImage.make(.stat(label: "CPU", value: "\(300 + i)%"))
+            costs.append(instructions() - before)
+        }
+        XCTAssertLessThan(costs.sorted()[4], 2_000_000, "\(costs)")
+    }
+
     // MARK: - Samplers
 
     /// A shell that turns into another program with `exec` keeps its pid.

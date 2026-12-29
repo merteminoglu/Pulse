@@ -102,7 +102,7 @@ enum StatusItemImage {
             }
         }
 
-        var tracking: CGFloat {
+        var spacing: CGFloat {
             switch self {
             case .label: return 0.18
             case .value: return -0.14
@@ -128,7 +128,10 @@ enum StatusItemImage {
                 .font: style.font,
                 NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0, alpha: 1)
             ]
-            if style.tracking != 0 { attributes[.tracking] = style.tracking }
+            // Not `.tracking`: that makes a font of its own, which macOS drops
+            // whenever another size is drawn and then takes 8 million
+            // instructions to make again.
+            if style.spacing != 0 { attributes[.kern] = style.spacing }
             ctLine = CTLineCreateWithAttributedString(NSAttributedString(string: string, attributes: attributes))
             var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
             width = CGFloat(CTLineGetTypographicBounds(ctLine, &ascent, &descent, &leading))
