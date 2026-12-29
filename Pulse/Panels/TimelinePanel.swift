@@ -66,7 +66,7 @@ struct TimelinePanel: View {
     }
 
     private func caption(_ frame: Timeframe) -> String {
-        guard let time = model.cursorTime else { return "Point at the timeline to look back" }
+        guard let time = model.cursorTime else { return model.notice ?? "Point at the timeline to look back" }
         let ago = Fmt.ago(frame.end - time)
         return model.isPinned ? "\(ago), pinned" : "\(ago). Click to pin"
     }

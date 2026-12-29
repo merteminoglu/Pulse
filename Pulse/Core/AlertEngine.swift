@@ -33,6 +33,41 @@ struct AlertMessage: Equatable {
     let rule: AlertRule
     let title: String
     let body: String
+    /// The app the alert is about, if it is about one.
+    var appID: String?
+}
+
+/// What a click on an alert opens: the place that explains it.
+enum AlertDestination: Equatable {
+    /// Timeline, at the moment the alert fired.
+    case timeline(TimeInterval)
+    /// A full disk took weeks to fill; no single moment explains it.
+    case disk
+    case app(String)
+
+    init(_ message: AlertMessage, time: TimeInterval) {
+        switch message.rule {
+        case .cpu, .memory, .busyApp: self = .timeline(time)
+        case .diskSpace: self = .disk
+        case .unidentifiedApp: self = message.appID.map(Self.app) ?? .timeline(time)
+        }
+    }
+
+    /// Travels with the notification, which may outlive this run of Pulse.
+    var userInfo: [String: Any] {
+        switch self {
+        case .timeline(let time): return ["time": time]
+        case .disk: return ["disk": true]
+        case .app(let id): return ["app": id]
+        }
+    }
+
+    init?(userInfo: [AnyHashable: Any]) {
+        if let time = userInfo["time"] as? TimeInterval { self = .timeline(time) }
+        else if let id = userInfo["app"] as? String { self = .app(id) }
+        else if userInfo["disk"] != nil { self = .disk }
+        else { return nil }
+    }
 }
 
 /// Turns readings into alerts: a condition has to hold for a while, fires
@@ -42,10 +77,14 @@ struct AlertEngine {
     static let memoryHold: TimeInterval = 15
     static let diskLimit: Int64 = 10_000_000_000
     static let appLimit = 50.0, appHold: TimeInterval = 300
+    /// Readings further apart than this don't join up: the Mac was asleep.
+    static let maxGap: TimeInterval = 30
 
     private struct Condition {
-        var since: TimeInterval?
-        var hasFired = false
+        private var since: TimeInterval?
+        private var hasFired = false
+
+        mutating func restartClock() { since = nil }
 
         /// True once, when `isOn` has held for `hold` seconds.
         mutating func update(isOn: Bool, isClear: Bool, hold: TimeInterval, now: TimeInterval) -> Bool {
@@ -70,9 +109,32 @@ struct AlertEngine {
     private var app = Condition()
     private var appID: String?
     private var reported: Set<String> = []
+    private var lastTime: TimeInterval?
+
+    /// Forgets the rules that were turned off, so each starts over when it is
+    /// turned on again.
+    mutating func reset(except enabled: Set<AlertRule>) {
+        if !enabled.contains(.cpu) { cpu = Condition() }
+        if !enabled.contains(.memory) { memory = Condition() }
+        if !enabled.contains(.diskSpace) { disk = Condition() }
+        if !enabled.contains(.busyApp) { app = Condition(); appID = nil }
+        if !enabled.contains(.unidentifiedApp) { reported = [] }
+    }
+
+    /// Something an enabled alert waits on is going on right now.
+    static func isBuilding(_ r: AlertReadings, enabled: Set<AlertRule>) -> Bool {
+        (enabled.contains(.cpu) && (r.cpu ?? 0) > cpuLimit)
+            || (enabled.contains(.memory) && (r.pressure ?? .normal) != .normal)
+    }
 
     mutating func evaluate(_ r: AlertReadings, enabled: Set<AlertRule>, now: TimeInterval) -> [AlertMessage] {
         var out: [AlertMessage] = []
+        if let lastTime, now < lastTime || now - lastTime > Self.maxGap {
+            cpu.restartClock()
+            memory.restartClock()
+            app.restartClock()
+        }
+        lastTime = now
 
         if enabled.contains(.cpu), let value = r.cpu,
            cpu.update(isOn: value > Self.cpuLimit, isClear: value < Self.cpuLimit - 15, hold: Self.cpuHold, now: now) {
@@ -90,21 +152,23 @@ struct AlertEngine {
                                     body: "\(Fmt.bytes(UInt64(max(0, available)))) available."))
         }
         if enabled.contains(.busyApp) {
-            let top = r.busiestApp
-            if let top, top.id != appID {
+            // Another app only takes over once it is busy itself. Until then
+            // the one being timed uses no more than the one on top.
+            if let top = r.busiestApp, top.id != appID, top.share > Self.appLimit {
                 appID = top.id
                 app = Condition()
             }
-            if let top, app.update(isOn: top.share > Self.appLimit, isClear: top.share < Self.appLimit - 15,
-                                   hold: Self.appHold, now: now) {
+            if let top = r.busiestApp,
+               app.update(isOn: top.id == appID && top.share > Self.appLimit, isClear: top.share < Self.appLimit - 15,
+                          hold: Self.appHold, now: now) {
                 out.append(AlertMessage(rule: .busyApp, title: "\(top.name) has been busy for 5 minutes",
-                                        body: "It is using \(Fmt.percent(top.share)) of this Mac's CPU."))
+                                        body: "It is using \(Fmt.percent(top.share)) of this Mac's CPU.", appID: top.id))
             }
         }
         if enabled.contains(.unidentifiedApp) {
             for found in r.unidentifiedApps where reported.insert(found.path).inserted {
                 out.append(AlertMessage(rule: .unidentifiedApp, title: "\(found.name) has no developer signature",
-                                        body: found.path))
+                                        body: found.path, appID: found.id))
             }
         }
         return out

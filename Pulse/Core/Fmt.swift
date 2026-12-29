@@ -15,7 +15,7 @@ enum Fmt {
 
     static func rate(_ bytesPerSec: Double) -> String {
         let v = sanitize(bytesPerSec)
-        if v >= 1_000_000 {
+        if v >= 999_950 {
             let mb = v / 1_000_000.0
             if mb >= 99.95 {
                 return String(format: "%.0f MB/s", locale: Locale.posix, mb.rounded())
@@ -41,9 +41,9 @@ enum Fmt {
 
     static func bytes(_ b: UInt64) -> String {
         let v = Double(b)
-        if v >= 1_000_000_000 {
+        if v >= 999_500_000 {
             return String(format: "%.1f GB", locale: Locale.posix, v / 1_000_000_000.0)
-        } else if v >= 1_000_000 {
+        } else if v >= 999_500 {
             return String(format: "%.0f MB", locale: Locale.posix, v / 1_000_000.0)
         } else {
             return String(format: "%.0f KB", locale: Locale.posix, (v / 1_000.0).rounded())
@@ -80,7 +80,7 @@ enum Fmt {
 
     static func ago(_ seconds: TimeInterval) -> String {
         let s = Int(max(0, seconds).rounded())
-        return s == 0 ? "Now" : s < 60 ? "\(s) s ago" : "\(s / 60) min ago"
+        return s == 0 ? "Now" : s < 60 ? "\(s) s ago" : "\(minutes(s / 60)) ago"
     }
 
     static func minutes(_ total: Int) -> String {

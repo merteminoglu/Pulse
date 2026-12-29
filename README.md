@@ -23,9 +23,9 @@
 - **Detail panels** with 1 minute, 1 hour and 24 hours of history. Point at a chart to read any moment.
 - **Timeline** puts every metric on one time axis, with the apps that were running at the moment you point at. Turn it on in Settings.
 - **App details:** what an app uses, who signed it, where it runs from and what started it. Code without a developer signature is marked.
-- **Alerts** for CPU, memory pressure, disk space and busy apps. All off until you turn them on.
+- **Alerts** for CPU, memory pressure, disk space, busy apps and apps without a developer signature. Click one to see what caused it. All off until you turn them on.
 - **Your layout:** ⌘-drag items to reorder them among other menu bar apps, or hide the ones you don't need.
-- **Light on resources:** under 1% CPU and 15–20 MB of memory while its panels are closed. Items hidden in the menu bar's overflow aren't drawn at all.
+- **Light on resources:** about 1% CPU and 15–20 MB of memory while its panels are closed. Items hidden in the menu bar's overflow aren't drawn at all.
 - **Private:** everything is read locally from macOS. History is kept in memory only, and Pulse makes no network requests.
 
 <p align="center">

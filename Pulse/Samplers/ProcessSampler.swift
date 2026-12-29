@@ -7,6 +7,8 @@ import Foundation
 final class ProcessSampler: Sampler {
     private struct Reading {
         let startTime: UInt64
+        /// Identifies the program: `exec` changes it, but not the pid.
+        let program: UUID
         let cpuNs: UInt64
         let diskBytes: UInt64
         let energyNj: UInt64
@@ -98,7 +100,8 @@ final class ProcessSampler: Sampler {
             // within it: short compiler runs would vanish otherwise.
             var base: Reading?
             let process: Tracked
-            if var known = tracked[pid], known.last.startTime == r.startTime {
+            let earlier = tracked[pid].flatMap { $0.last.startTime == r.startTime ? $0 : nil }
+            if var known = earlier, known.last.program == r.program {
                 base = known.last
                 known.last = r
                 known.generation = generation
@@ -111,8 +114,10 @@ final class ProcessSampler: Sampler {
                 process = Tracked(appIndex: index, isMain: isMain, last: r, generation: generation)
                 tracked[pid] = process
                 if apps.count > usage.count { usage.append(nil) }
-                if r.startTime >= sinceAbsoluteTime {
-                    base = Reading(startTime: r.startTime, cpuNs: 0, diskBytes: 0, energyNj: 0, footprint: 0)
+                if let earlier {
+                    base = earlier.last     // same process, its counters go on
+                } else if r.startTime >= sinceAbsoluteTime {
+                    base = Reading(startTime: r.startTime, program: r.program, cpuNs: 0, diskBytes: 0, energyNj: 0, footprint: 0)
                 }
             }
             seen += 1
@@ -210,6 +215,7 @@ final class ProcessSampler: Sampler {
         let ns = (ticks / timebase.denom) &* timebase.numer &+ ((ticks % timebase.denom) &* timebase.numer) / timebase.denom
         return Reading(
             startTime: usage.ri_proc_start_abstime,
+            program: UUID(uuid: usage.ri_uuid),
             cpuNs: ns,
             diskBytes: usage.ri_diskio_bytesread &+ usage.ri_diskio_byteswritten,
             energyNj: usage.ri_energy_nj,

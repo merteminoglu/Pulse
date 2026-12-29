@@ -53,10 +53,12 @@ struct RatePoint: Averageable, Equatable {
 
 struct BatteryPoint: Averageable, Equatable {
     var level: Double       // 0…100
-    var watts: Double
+    var watts: Double?      // not every Mac says
 
-    static func + (a: Self, b: Self) -> Self { Self(level: a.level + b.level, watts: a.watts + b.watts) }
-    func divided(by n: Double) -> Self { Self(level: level / n, watts: watts / n) }
+    static func + (a: Self, b: Self) -> Self {
+        Self(level: a.level + b.level, watts: a.watts.flatMap { x in b.watts.map { x + $0 } })
+    }
+    func divided(by n: Double) -> Self { Self(level: level / n, watts: watts.map { $0 / n }) }
 }
 
 extension Double: Averageable {

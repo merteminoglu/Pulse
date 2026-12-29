@@ -16,8 +16,11 @@ final class NetworkSampler: Sampler {
     typealias CountersProvider = () -> [RawInterfaceCounters]
     typealias PrimaryInfoProvider = ([RawInterfaceCounters]) -> InterfaceInfo?
 
+    /// Loopback, Apple's peer-to-peer links, and what runs over another
+    /// interface (tunnels, virtual machines, captures) and would count twice.
     static let excludedPrefixes: [String] = [
-        "lo", "awdl", "llw", "utun", "bridge", "gif", "stf", "anpi", "ap"
+        "lo", "awdl", "llw", "nan", "utun", "bridge", "gif", "stf", "anpi", "ap",
+        "tun", "tap", "ipsec", "ppp", "feth", "vmenet", "vmnet", "vnic", "pktap"
     ]
 
     private let countersProvider: CountersProvider

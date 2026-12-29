@@ -109,6 +109,10 @@ private struct GeneralPane: View {
                 Note("History is kept in memory and is gone when you quit Pulse. Pulse never connects to the internet.")
             }
         }
+        // It may have been changed, or allowed, in System Settings.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            opensAtLogin = LoginItem.isEnabled
+        }
     }
 }
 
@@ -116,7 +120,7 @@ private struct MenuBarPane: View {
     let store: MetricsStore
     let prefs: Prefs
     let options: OptionsMenu
-    @State private var visible: Set<Metric> = []
+    private var visible: Set<Metric> { store.visibleMetrics }
 
     private var metrics: [Metric] { options.items.map(\.metric) }
 
@@ -135,7 +139,7 @@ private struct MenuBarPane: View {
             Section {
                 ForEach(metrics) { metric in
                     HStack {
-                        Toggle(isOn: Binding(get: { visible.contains(metric) }, set: { show($0, metric) })) {
+                        Toggle(isOn: Binding(get: { visible.contains(metric) }, set: { options.setVisible($0, metric) })) {
                             Text(metric.title)
                             if metric == .timeline { Text("Every metric on one time axis") }
                         }
@@ -158,12 +162,6 @@ private struct MenuBarPane: View {
                 Note("Hold Command and drag an item in the menu bar to move it.")
             }
         }
-        .onAppear { visible = options.visibleMetrics }
-    }
-
-    private func show(_ on: Bool, _ metric: Metric) {
-        options.setVisible(on, metric)
-        visible = options.visibleMetrics
     }
 }
 
@@ -178,9 +176,9 @@ private struct AlertsPane: View {
                     Toggle(rule.title, isOn: Binding(get: { prefs.alerts.contains(rule) }, set: { set(rule, $0) }))
                 }
             } footer: {
-                Note("macOS asks for permission to show notifications when you turn on your first alert.")
+                Note("macOS asks for permission to show notifications when you turn on your first alert. Click an alert to see what caused it.")
             }
-            if isDenied {
+            if isDenied, !prefs.alerts.isEmpty {
                 Section {
                     HStack {
                         Text("Notifications are turned off for Pulse")
@@ -189,6 +187,10 @@ private struct AlertsPane: View {
                     }
                 }
             }
+        }
+        .task { isDenied = await AlertNotifier.shared.isDenied() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { isDenied = await AlertNotifier.shared.isDenied() }
         }
     }
 

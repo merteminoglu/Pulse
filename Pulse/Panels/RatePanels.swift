@@ -140,7 +140,7 @@ struct BatteryPanel: View {
                 Meter(fraction: (shown?.level ?? 0) / 100, color: Palette.battery).padding(.top, 8)
             }
             Card {
-                CardTitle(title: "Power", note: shown.map { Fmt.watts($0.watts) } ?? "")
+                CardTitle(title: "Power", note: shown?.watts.map(Fmt.watts) ?? "")
                 HistoryChart(points: points, frame: frame,
                              series: [ChartSeries(color: Palette.Drawn.battery) { $0.battery?.watts }],
                              maximum: HistoryChart.niceMaximum(peak, atLeast: 5), height: 72) { "\(Int($0)) W" }
