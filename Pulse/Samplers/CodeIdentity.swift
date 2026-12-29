@@ -7,6 +7,9 @@ import Security
 struct CodeIdentity: Equatable, Sendable {
     enum Origin: Equatable, Sendable {
         case apple, appStore, developerID, otherCertificate, adHoc, unsigned, unknown
+        /// The file is no longer the one that is running: an update, or
+        /// someone covering their tracks. Its signature says nothing.
+        case replaced
     }
 
     let origin: Origin
@@ -26,14 +29,20 @@ struct CodeIdentity: Equatable, Sendable {
               let code else {
             return CodeIdentity(origin: .unknown, signer: "Can't be read", teamID: nil, identifier: nil, isValid: false)
         }
-        let isValid = SecCodeCheckValidity(code, .noNetworkAccess, nil) == errSecSuccess
+        let validity = SecCodeCheckValidity(code, .noNetworkAccess, nil)
+        if validity == errSecCSStaticCodeChanged {
+            return CodeIdentity(origin: .replaced, signer: "Unknown, file was replaced", teamID: nil, identifier: nil, isValid: false)
+        }
+        let isValid = validity == errSecSuccess
 
         var onDisk: SecStaticCode?
         var info: CFDictionary?
         guard SecCodeCopyStaticCode(code, [], &onDisk) == errSecSuccess, let onDisk,
               SecCodeCopySigningInformation(onDisk, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-              let details = info as? [String: Any],
-              let identifier = details[kSecCodeInfoIdentifier as String] as? String else {
+              let details = info as? [String: Any] else {
+            return CodeIdentity(origin: .unknown, signer: "Can't be read", teamID: nil, identifier: nil, isValid: false)
+        }
+        guard let identifier = details[kSecCodeInfoIdentifier as String] as? String else {
             return CodeIdentity(origin: .unsigned, signer: "Not signed", teamID: nil, identifier: nil, isValid: isValid)
         }
 
@@ -74,6 +83,11 @@ struct ProcessFacts: Equatable, Sendable {
     let path: String
     let parent: String?
     let started: Date?
+
+    /// The parent may have changed: orphans are handed to launchd.
+    func isSameProcess(as other: ProcessFacts) -> Bool {
+        pid == other.pid && path == other.path && started == other.started
+    }
 
     static func read(pid: pid_t) -> ProcessFacts? {
         guard let path = ProcessSampler.executablePath(pid) else { return nil }

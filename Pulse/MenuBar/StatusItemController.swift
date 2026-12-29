@@ -118,14 +118,10 @@ final class StatusItemController: NSObject {
     }
 
     /// Where the item sits in the menu bar, for walking through them in order.
-    var position: CGFloat { statusItem?.button?.window?.frame.minX ?? 0 }
+    var position: CGFloat { button?.window?.frame.minX ?? 0 }
 
-    func remove() {
-        returnObservers.forEach(NotificationCenter.default.removeObserver)
-        returnObservers = []
-        if let item = statusItem {
-            NSStatusBar.system.removeStatusItem(item)
-            statusItem = nil
-        }
-    }
+    var button: NSStatusBarButton? { statusItem?.button }
+
+    /// Neither hidden nor in the menu bar's overflow.
+    var isOnScreen: Bool { isVisible && button?.window?.screen != nil }
 }

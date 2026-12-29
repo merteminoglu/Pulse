@@ -94,6 +94,14 @@ struct AppHistory {
     private var minute: [AppRecord] = []
     private var hour = Tier(range: .hour)
     private var day = Tier(range: .day)
+    /// Off: only the last minute is kept.
+    var keepsLongRanges = true {
+        didSet {
+            guard !keepsLongRanges else { return }
+            hour = Tier(range: .hour)
+            day = Tier(range: .day)
+        }
+    }
 
     static func heaviest(_ apps: [AppSlice]) -> [AppSlice] {
         Array(apps.sorted {
@@ -102,18 +110,24 @@ struct AppHistory {
     }
 
     mutating func append(time: TimeInterval, apps: [AppSlice]) {
-        if let last = minute.last, time <= last.time { self = AppHistory() }
+        if let last = minute.last, time <= last.time { removeAll() }
         let record = AppRecord(time: time, apps: Self.heaviest(apps))
         minute.append(record)
         let cutoff = time - HistoryRange.minute.span - 10
         if let first = minute.first, first.time < cutoff {
             minute.removeAll { $0.time < cutoff }
         }
-        hour.append(record)
-        day.append(record)
+        if keepsLongRanges {
+            hour.append(record)
+            day.append(record)
+        }
     }
 
-    mutating func removeAll() { self = AppHistory() }
+    mutating func removeAll() {
+        let keeps = keepsLongRanges
+        self = AppHistory()
+        keepsLongRanges = keeps
+    }
 
     func records(_ range: HistoryRange) -> [AppRecord] {
         let tier: Tier

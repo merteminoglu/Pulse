@@ -24,6 +24,7 @@ final class Prefs {
 
     private var styles: [Metric: MenuBarStyle] = [:]
     @ObservationIgnored var onStyleChange: (() -> Void)?
+    @ObservationIgnored var onAlertsChange: (() -> Void)?
     /// App CPU as Activity Monitor shows it, where one core is 100%.
     var cpuPerCore: Bool { didSet { defaults.set(cpuPerCore, forKey: "cpuPerCore") } }
     /// Off: only the last minute is kept, and Timeline can't look further back.
@@ -53,5 +54,6 @@ final class Prefs {
     func setAlert(_ rule: AlertRule, on: Bool) {
         if on { alerts.insert(rule) } else { alerts.remove(rule) }
         defaults.set(alerts.map(\.rawValue).sorted(), forKey: "alerts")
+        onAlertsChange?()
     }
 }

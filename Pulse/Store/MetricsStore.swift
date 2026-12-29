@@ -32,6 +32,9 @@ final class MetricsStore {
     /// The app shown in the detail view, refreshed while it is open.
     private(set) var inspected: AppUsage?
     private(set) var inspectedProcesses: [ProcessUsage] = []
+    /// False until a reading had the chance to find the app: before that,
+    /// not having one doesn't mean it quit.
+    private(set) var inspectedWasRead = false
 
     var openPanel: Metric? {
         didSet {
@@ -48,7 +51,9 @@ final class MetricsStore {
             processSampler.detailAppID = inspectedID
             inspected = lastApps.first { $0.id == inspectedID }
             inspectedProcesses = []
-            if inspectedID != nil { refreshApps() }
+            inspectedWasRead = false
+            // Back in the GPU panel, its own list needs a new starting point.
+            if inspectedID != nil || openPanel == .gpu { refreshApps() }
         }
     }
 
@@ -72,10 +77,13 @@ final class MetricsStore {
     @ObservationIgnored private var lastProcessSample: ContinuousClock.Instant?
     @ObservationIgnored private var lastVolumeRead: ContinuousClock.Instant?
     /// Metrics whose menu bar item is shown; hidden ones are not sampled.
-    @ObservationIgnored private var visibleMetrics: Set<Metric> = []
+    private(set) var visibleMetrics: Set<Metric> = []
+    @ObservationIgnored private var lastSampledMetrics: Set<Metric> = []
+    /// Apps are recorded until then, because an alert may be about to fire.
+    @ObservationIgnored private var troubleEnds: ContinuousClock.Instant?
     @ObservationIgnored private var alertEngine = AlertEngine()
     @ObservationIgnored let identities = IdentityCache()
-    @ObservationIgnored var onAlert: ((AlertMessage) -> Void)?
+    @ObservationIgnored var onAlert: ((AlertMessage, TimeInterval) -> Void)?
 
     init(prefs: Prefs? = nil) {
         let prefs = prefs ?? .shared
@@ -88,8 +96,10 @@ final class MetricsStore {
         batteryAvailable = battery != nil
         networkSampler.includesInterfaceDetails = false
         history.keepsLongRanges = prefs.keepsHistory
+        appHistory.keepsLongRanges = prefs.keepsHistory
         applySampleGap()
         setupPauseNotifications()
+        prefs.onAlertsChange = { [weak self] in self?.alertsDidChange() }
     }
 
     // MARK: - Interval
@@ -166,11 +176,27 @@ final class MetricsStore {
     /// reads as the placeholder until its first fresh sample, never a rate
     /// computed across the time it was hidden.
     func setVisibleMetrics(_ metrics: Set<Metric>) {
-        let before = sampledMetrics
         visibleMetrics = metrics
-        for metric in before.subtracting(sampledMetrics) { clear(metric) }
+        sampledMetricsDidChange()
         onUpdate?()
-        if !recordsApps { appHistory.removeAll() }
+        dropAppHistoryIfUnused()
+    }
+
+    private func sampledMetricsDidChange() {
+        let wanted = sampledMetrics
+        for metric in lastSampledMetrics.subtracting(wanted) { clear(metric) }
+        lastSampledMetrics = wanted
+    }
+
+    private func alertsDidChange() {
+        alertEngine.reset(except: prefs.alerts)
+        if !AlertEngine.isBuilding(alertReadings(), enabled: prefs.alerts) { endTrouble() }
+        sampledMetricsDidChange()
+        dropAppHistoryIfUnused()
+    }
+
+    private func dropAppHistoryIfUnused() {
+        if !visibleMetrics.contains(.timeline), prefs.alerts.isEmpty, openPanel != .timeline { appHistory.removeAll() }
     }
 
     private func clear(_ metric: Metric) {
@@ -189,7 +215,9 @@ final class MetricsStore {
 
     private var sampledMetrics: Set<Metric> {
         var result = visibleMetrics
-        if visibleMetrics.contains(.timeline) { result.formUnion(Self.timelineMetrics) }
+        // An alert can open the panel of an item that is hidden.
+        if let openPanel { result.insert(openPanel) }
+        if result.contains(.timeline) { result.formUnion(Self.timelineMetrics) }
         if !prefs.alerts.isDisjoint(with: [.cpu, .busyApp, .unidentifiedApp]) { result.insert(.cpu) }
         if prefs.alerts.contains(.memory) { result.insert(.memory) }
         return result
@@ -213,16 +241,38 @@ final class MetricsStore {
         }
     }
 
-    private var watchesApps: Bool {
-        recordsApps || prefs.alerts.contains(where: \.needsApps)
+    var watchesApps: Bool {
+        recordsApps || prefs.alerts.contains(where: \.needsApps) || troubleEnds != nil
     }
 
     func historyPreferenceDidChange() {
         history.keepsLongRanges = prefs.keepsHistory
-        if !prefs.keepsHistory {
-            appHistory.removeAll()
-            prefs.range = .minute
+        appHistory.keepsLongRanges = prefs.keepsHistory
+        if !prefs.keepsHistory { prefs.range = .minute }
+    }
+
+    /// Reads apps in the background only while an alert is building up, so it
+    /// can name who is behind it and Timeline can show them.
+    func noteTrouble(_ readings: AlertReadings, now: ContinuousClock.Instant) {
+        if AlertEngine.isBuilding(readings, enabled: prefs.alerts) {
+            // Outlasts a dip of a few seconds, which would cost the baseline.
+            troubleEnds = now + .seconds(30)
+        } else if let troubleEnds, now >= troubleEnds {
+            endTrouble()
         }
+    }
+
+    private func endTrouble() {
+        guard troubleEnds != nil else { return }
+        troubleEnds = nil
+        forgetAppsIfUnused()
+    }
+
+    private func forgetAppsIfUnused() {
+        guard openPanel == nil, !watchesApps else { return }
+        processSampler.reset()
+        lastProcessSample = nil
+        lastApps = []
     }
 
     // MARK: - Tick
@@ -255,11 +305,12 @@ final class MetricsStore {
         }
         if wanted.contains(.battery), let s = batterySampler?.sample(now: now) {
             if s != battery { battery = s }
-            snapshot.battery = BatteryPoint(level: s.level, watts: s.systemWatts ?? 0)
+            snapshot.battery = BatteryPoint(level: s.level, watts: s.systemWatts)
         }
         history.append(snapshot)
         onUpdate?()
 
+        if !prefs.alerts.isEmpty { noteTrouble(alertReadings(), now: now) }
         if openPanel != nil || watchesApps { sampleApps(now: now) }
         if !prefs.alerts.isEmpty { checkAlerts(now: now, time: snapshot.time) }
     }
@@ -267,6 +318,7 @@ final class MetricsStore {
     // MARK: - Apps
 
     private func panelDidChange() {
+        sampledMetricsDidChange()
         networkSampler.includesInterfaceDetails = (openPanel == .network)
         if openPanel == .network, let current = network {
             network = current.replacingPrimary(networkSampler.currentInterface())
@@ -276,11 +328,8 @@ final class MetricsStore {
         if openPanel == nil {
             inspectedID = nil
             gpuClientSampler.reset()
-            if !watchesApps {
-                processSampler.reset()
-                lastProcessSample = nil
-                lastApps = []
-            }
+            forgetAppsIfUnused()
+            dropAppHistoryIfUnused()
             return
         }
         if openPanel == .disk || openPanel == .timeline { readVolumeIfNeeded(now: .now) }
@@ -316,7 +365,7 @@ final class MetricsStore {
         lastProcessSample = now
         guard let apps = processSampler.sample(now: now) else { return }
         lastApps = apps
-        if recordsApps || openPanel == .timeline {
+        if watchesApps || openPanel == .timeline {
             appHistory.append(time: Date().timeIntervalSinceReferenceDate, apps: apps.compactMap(slice))
         }
         if openPanel == .timeline {
@@ -329,6 +378,7 @@ final class MetricsStore {
         if let inspectedID {
             inspected = apps.first { $0.id == inspectedID }
             inspectedProcesses = processSampler.detail
+            inspectedWasRead = true
         }
     }
 
@@ -366,6 +416,8 @@ final class MetricsStore {
             value = \.watts
             total = nil
             minimum = 0.01
+        case .gpu:      // its list comes from the graphics driver
+            return
         default:
             rows = []
             remainder = nil
@@ -399,10 +451,14 @@ final class MetricsStore {
 
     // MARK: - Alerts
 
+    private func alertReadings() -> AlertReadings {
+        AlertReadings(cpu: cpu?.total, pressure: memory?.pressure, diskAvailable: volume?.available)
+    }
+
     private func checkAlerts(now: ContinuousClock.Instant, time: TimeInterval) {
         if prefs.alerts.contains(.diskSpace) { readVolumeIfNeeded(now: now) }
-        var readings = AlertReadings(cpu: cpu?.total, pressure: memory?.pressure, diskAvailable: volume?.available)
-        if prefs.alerts.contains(where: \.needsApps) {
+        var readings = alertReadings()
+        if watchesApps {
             if let top = lastApps.max(by: { $0.cpuPercent < $1.cpuPercent }) {
                 readings.busiestApp = (top.id, top.name, share(top.cpuPercent))
             }
@@ -415,7 +471,7 @@ final class MetricsStore {
                 }
             }
         }
-        for message in alertEngine.evaluate(readings, enabled: prefs.alerts, now: time) { onAlert?(message) }
+        for message in alertEngine.evaluate(readings, enabled: prefs.alerts, now: time) { onAlert?(message, time) }
     }
 
     // MARK: - Pausing
@@ -454,6 +510,8 @@ final class MetricsStore {
 
 #if DEBUG
 extension MetricsStore {
+    func setHistory(_ history: MetricHistory) { self.history = history }
+
     func setRows(_ rows: [AppRow], remainder: Double?) {
         self.rows = rows
         self.remainder = remainder

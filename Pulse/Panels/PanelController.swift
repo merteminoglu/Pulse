@@ -86,15 +86,21 @@ final class PanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func show(_ metric: Metric, anchor: NSStatusBarButton) {
+    /// The moment the open panel is pinned to.
+    var shownMoment: TimeInterval? { model.isPinned ? model.cursorTime : nil }
+
+    /// Opens a panel under its item, or at the end of the menu bar when the
+    /// item is hidden. With a time, looks back to that moment.
+    func show(_ metric: Metric, anchor: NSStatusBarButton?, at time: TimeInterval? = nil) {
+        let buttonWindow = anchor?.window
+        guard let screen = buttonWindow?.screen ?? NSScreen.main ?? NSScreen.screens.first else { return }
         let wasOpen = (store.openPanel != nil)
         store.inspectedID = nil
         store.openPanel = metric
         model.unpin()
+        if let time { model.lookBack(to: time) }
 
         let window = ensurePanelWindow()
-        guard let buttonWindow = anchor.window, let screen = buttonWindow.screen ?? NSScreen.main else { return }
-
         let maxHeight = max(240, screen.visibleFrame.height - 48)
         let hostingView = NSHostingView(rootView: PanelHostView(metric: metric, model: model, maxHeight: maxHeight) { [weak self] in
             self?.scheduleFit(height: $0)
@@ -105,10 +111,10 @@ final class PanelController: NSObject, NSWindowDelegate {
         panelWidth = width
         let minX = screen.visibleFrame.minX + Tokens.Panel.screenInset
         let maxX = screen.visibleFrame.maxX - width - Tokens.Panel.screenInset
-        let buttonFrame = buttonWindow.frame
+        let buttonFrame = buttonWindow?.frame ?? .zero
         // An item in the menu bar's overflow has no place on screen: stay
         // where the last panel was, or open at the end of the menu bar.
-        let isInMenuBar = buttonFrame.maxY > screen.visibleFrame.maxY && buttonFrame.minY < screen.frame.maxY
+        let isInMenuBar = buttonWindow != nil && buttonFrame.maxY > screen.visibleFrame.maxY && buttonFrame.minY < screen.frame.maxY
             && buttonFrame.midX > screen.frame.minX && buttonFrame.midX < screen.frame.maxX
         if isInMenuBar {
             panelX = min(max(buttonFrame.minX, minX), maxX)

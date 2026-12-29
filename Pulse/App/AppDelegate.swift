@@ -38,7 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         metricsStore.prefs.onStyleChange = { [weak self] in self?.statusItems.forEach { $0.update() } }
         panels.onStep = { [weak self] in self?.stepPanel($0) }
         SettingsWindowController.shared.store = metricsStore
-        metricsStore.onAlert = { AlertNotifier.shared.post($0) }
+        metricsStore.onAlert = { AlertNotifier.shared.post($0, time: $1) }
+        AlertNotifier.shared.start { [weak self] in self?.open($0) }
 
         metricsStore.start()
     }
@@ -49,6 +50,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .battery: return store.batteryAvailable
         default: return true
         }
+    }
+
+    private func open(_ destination: AlertDestination) {
+        guard let panelController else { return }
+        switch destination {
+        case .timeline(let time):
+            panelController.show(.timeline, anchor: anchor(for: .timeline), at: time)
+        case .disk:
+            panelController.show(.disk, anchor: anchor(for: .disk))
+        case .app(let id):
+            panelController.show(.cpu, anchor: anchor(for: .cpu))
+            store?.inspectedID = id
+        }
+    }
+
+    /// The item itself, or any other in the menu bar while it is hidden.
+    private func anchor(for metric: Metric) -> NSStatusBarButton? {
+        let shown = statusItems.filter(\.isOnScreen)
+        return (shown.first { $0.metric == metric } ?? shown.min { $0.position < $1.position })?.button
     }
 
     /// Opens the panel of the next item along the menu bar.
@@ -79,9 +99,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        // The items go with the process. Removing them here makes older
+        // versions of macOS forget where the user dragged them.
         panelController?.close()
         store?.stop()
-        statusItems.forEach { $0.remove() }
-        statusItems.removeAll()
     }
 }

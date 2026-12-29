@@ -128,6 +128,17 @@ final class PanelRenderTests: XCTestCase {
         _ = try render(PanelContent(metric: .timeline, model: model), name: "timeline-day", width: 500, dark: true)
     }
 
+    func testTimelineFromAnAlert() throws {
+        let store = makeStore()
+        let model = PanelModel(store: store)
+        model.lookBack(to: end - 1_000)
+        XCTAssertEqual(model.range, .hour)
+        _ = try render(PanelContent(metric: .timeline, model: model), name: "timeline-alert", width: 500, dark: true)
+        model.lookBack(to: end - 200_000)
+        XCTAssertNotNil(model.notice)
+        _ = try render(PanelContent(metric: .timeline, model: model), name: "timeline-gone", width: 500, dark: true)
+    }
+
     func testChartsHoldStillWhileLookingBack() {
         let store = makeStore()
         let model = PanelModel(store: store)

@@ -31,7 +31,7 @@ final class BatterySampler: Sampler {
     }
 
     private func read() -> BatterySample? {
-        guard let level = number("CurrentCapacity")?.doubleValue else { return nil }
+        guard let current = number("CurrentCapacity")?.doubleValue else { return nil }
         let isCharging = number("IsCharging")?.boolValue ?? false
         let isExternal = number("ExternalConnected")?.boolValue ?? false
         let isFull = number("FullyCharged")?.boolValue ?? false
@@ -45,12 +45,19 @@ final class BatterySampler: Sampler {
         let telemetry = property("PowerTelemetryData") as? NSDictionary
         let load = (telemetry?["SystemLoad"] as? NSNumber)?.doubleValue ?? 0
         return BatterySample(
-            level: min(100, max(0, level)),
+            level: Self.level(current: current, maximum: number("MaxCapacity")?.doubleValue),
             state: state,
             minutesRemaining: Self.minutesRemaining(state),
             // Milliwatts; anything outside a laptop's range is a misread.
-            systemWatts: load > 0 && load < 400_000 ? load / 1_000 : nil,
+            systemWatts: load > 0 && load < 400_000 ? load / 1_000 : last?.systemWatts,
             cycles: number("CycleCount")?.intValue)
+    }
+
+    /// Percent. Apple silicon reports it as such, with 100 as the maximum;
+    /// Intel Macs report both in milliampere hours.
+    static func level(current: Double, maximum: Double?) -> Double {
+        let full = maximum.flatMap { $0 > 0 ? $0 : nil } ?? 100
+        return min(100, max(0, current / full * 100))
     }
 
     private static func minutesRemaining(_ state: BatterySample.State) -> Int? {

@@ -92,7 +92,8 @@ final class DiskSampler: Sampler {
             defer { IOObjectRelease(iterator) }
             while case let service = IOIteratorNext(iterator), service != 0 {
                 var id: UInt64 = 0
-                if IORegistryEntryGetRegistryEntryID(service, &id) == KERN_SUCCESS, !Self.isVirtual(service) {
+                if IORegistryEntryGetRegistryEntryID(service, &id) == KERN_SUCCESS, !Self.isVirtual(service),
+                   Self.counters(id, service) != nil {
                     services.append((id, service))
                 } else {
                     IOObjectRelease(service)

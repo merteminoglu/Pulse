@@ -26,7 +26,10 @@ struct AppInspector: View {
                 if store.inspectedProcesses.count > 1 { processes(store.inspectedProcesses, perCore) }
                 AppActions(app: app, facts: facts) { store.inspectedID = nil }
             } else {
-                Card { Text("This app is no longer running.").foregroundStyle(Palette.secondary) }
+                Card {
+                    Text(store.inspectedWasRead ? "This app is no longer running." : "Measuring")
+                        .foregroundStyle(Palette.secondary)
+                }
             }
         }
         .font(.panelBody)
@@ -85,17 +88,23 @@ struct AppInspector: View {
             }
             .padding(.bottom, 4)
             detail("Signed by", identity?.signer)
-            detail("Team ID", identity.map { $0.teamID ?? "None" })
-            detail("Identifier", identity.map { $0.identifier ?? "None" })
+            detail("Team ID", identity.map { $0.teamID ?? missing($0) })
+            detail("Identifier", identity.map { $0.identifier ?? missing($0) })
             detail("Parent", facts?.parent)
             detail("Path", facts?.path, wraps: true)
         }
+    }
+
+    private func missing(_ identity: CodeIdentity) -> String {
+        identity.origin == .replaced || identity.origin == .unknown ? "Unknown" : "None"
     }
 
     @ViewBuilder
     private func status(_ identity: CodeIdentity) -> some View {
         if identity.origin == .unknown {
             StatusLabel(text: "Unknown", symbol: "questionmark.circle.fill", color: Palette.secondary)
+        } else if identity.origin == .replaced {
+            StatusLabel(text: "File replaced", symbol: "exclamationmark.triangle.fill", color: Palette.warning)
         } else if identity.origin == .unsigned {
             StatusLabel(text: "Unsigned", symbol: "exclamationmark.triangle.fill", color: Palette.warning)
         } else if !identity.isValid {
@@ -202,7 +211,7 @@ private struct AppActions: View {
 
     private func quit(force: Bool) {
         // The pid may have been reused since it was read.
-        guard let facts, facts.pid == app.mainPID, ProcessFacts.read(pid: app.mainPID) == facts else {
+        guard let facts, facts.pid == app.mainPID, ProcessFacts.read(pid: app.mainPID)?.isSameProcess(as: facts) == true else {
             NSSound.beep()
             return
         }
